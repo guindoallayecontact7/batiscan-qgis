@@ -61,7 +61,7 @@ from ..core.sam_onnx import SamOnnx
 from ..core.tasks import TacheAuto, TacheJeuEntrainement, TachePoints, _mesureur, champs_emprises, couche_memoire
 from .outil_clic import OutilClic
 from .compte import BandeauCompte, date_heure_fr, ouvrir_pro
-from .outil_zone import OutilLimiteQgis, OutilPoint, OutilPolygone, bande
+from .outil_zone import OutilPoint, OutilPolygone, bande
 
 REGULARISATIONS = [("auto", "Auto (rectangle, cercle ou contour)"), ("rectangle", "Rectangle orienté"),
                    ("simplifie", "Contour simplifié"), ("brut", "Contour brut")]
@@ -568,11 +568,11 @@ class DockBatiScan(QDockWidget):
             q.setText("Ce modèle fait partie de l'offre Pro.")
             q.setInformativeText("Votre offre actuelle comprend : "
                                  + (", ".join(c.get("modeles") or []) or "aucun modèle en ligne") + ".")
-            pro = q.addButton("Passer à Pro", QMessageBox.ButtonRole.AcceptRole)
+            pro = q.addButton("Activer la version Pro", QMessageBox.ButtonRole.AcceptRole)
             q.addButton(QMessageBox.StandardButton.Cancel)
             q.exec()
             if q.clickedButton() is pro:
-                ouvrir_pro(self, c)
+                ouvrir_pro(self)
             return False
         reste = c.get("vignettes_restantes")
         if reste is None:
@@ -591,11 +591,11 @@ class DockBatiScan(QDockWidget):
             quand = f"pass valable jusqu’au {date_heure_fr(c.get('expire_le'))}"
         q.setText(f"Cette zone demande environ {besoin} vignettes ; il vous en reste {reste} ({quand}).")
         q.setInformativeText("Réduisez la zone, ou prenez un pass Pro (jour, semaine ou mois).")
-        pro = q.addButton("Passer à Pro", QMessageBox.ButtonRole.AcceptRole)
+        pro = q.addButton("Activer la version Pro", QMessageBox.ButtonRole.AcceptRole)
         q.addButton(QMessageBox.StandardButton.Cancel)
         q.exec()
         if pro is not None and q.clickedButton() is pro:
-            ouvrir_pro(self, c)
+            ouvrir_pro(self)
         return False
 
     def _zone_auto(self, source):
@@ -650,6 +650,8 @@ class DockBatiScan(QDockWidget):
             self._zone_dessin = (geom, crs)
             self._rendre_outil()
             self._montrer_zone()
+            self._msg("Zone enregistrée : " + self.auto_dessin_txt.text() + " Cliquez sur « Lancer la détection ».",
+                      Qgis.MessageLevel.Success, 8)
 
         def aide(texte):
             self.auto_dessin_txt.setText(texte)
@@ -657,14 +659,9 @@ class DockBatiScan(QDockWidget):
 
         self._zone_dessin = None
         self._montrer_zone()
-        cad = self.iface.cadDockWidget() if hasattr(self.iface, "cadDockWidget") else None
-        if cad is not None:
-            # outil de numérisation de QGIS : mêmes gestes que pour dessiner un polygone dans une couche
-            self._outil_zone(OutilLimiteQgis(canvas, cad, fini))
-            aide("Clic gauche pour chaque sommet, clic droit pour fermer la zone "
-                 "(Retour arrière : retirer le dernier sommet, Échap : annuler).")
-        else:
-            self._outil_zone(OutilPolygone(canvas, fini, aide))
+        # outil propre à BatiScan (mêmes gestes que la numérisation de QGIS : clic gauche pour les
+        # sommets, clic droit pour fermer) : il ne dépend ni de la couche active ni de l'accrochage
+        self._outil_zone(OutilPolygone(canvas, fini, aide))
         canvas.setFocus()
 
     def _choisir_point_zone(self):

@@ -5,7 +5,7 @@ courriel, la colle, et voit en permanence son crédit de vignettes du mois. Le b
 ouvre la page de paiement dans le navigateur.
 """
 
-from qgis.PyQt.QtCore import Qt, QTimer, QUrl, pyqtSignal
+from qgis.PyQt.QtCore import Qt, QUrl, pyqtSignal
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import (
     QApplication,
@@ -51,17 +51,11 @@ def resume(c):
     return f"{nom} · {credit} · jusqu’au {date_heure_fr(c.get('expire_le'))}"
 
 
-def ouvrir_pro(parent, c):
-    c = c or {}
-    if c.get("lien_pro"):
-        QDesktopServices.openUrl(QUrl(c["lien_pro"]))
-    elif c.get("paiement_en_ligne") or c.get("paiement_manuel"):
-        DialoguePaiement(c, parent).exec()
-    elif not c:
-        QMessageBox.information(parent, "BatiScan", "Activez d'abord BatiScan (bouton Compte) : la page Pro "
-                                                    "s'affiche ensuite avec les moyens de paiement.")
-    else:
-        QMessageBox.information(parent, "BatiScan", "Le paiement de l'offre Pro n'est pas encore ouvert.")
+def ouvrir_pro(parent, c=None):
+    """« Activer la version Pro » : code du poste, WhatsApp du vendeur, clé de licence."""
+    d = DialogueLicence(parent)
+    d.exec()
+    return d.active
 
 
 def milliers(n):
@@ -76,125 +70,98 @@ def devise(code):
     return {"XOF": "FCFA", "XAF": "FCFA"}.get(code or "", code or "")
 
 
-class DialoguePaiement(QDialog):
-    """Passer à Pro : passes au jour, à la semaine ou au mois, prix proportionnels au mois.
+class DialogueLicence(QDialog):
+    """Activer BatiScan Pro sur ce poste.
 
-    Paiement en ligne (Orange Money, Moov Money, carte par CinetPay) : le bouton « Payer » ouvre la
-    page de paiement et la fenêtre suit le paiement ; le pass s'active seul dès que le serveur l'a
-    vérifié auprès de CinetPay. En secours : transfert sur le numéro du vendeur, activé à la main."""
+    Le client envoie le code de son poste au vendeur par WhatsApp, paie, et reçoit une clé de
+    licence valable sur ce seul poste, utilisable une seule fois (le serveur la lie au poste à la
+    première activation)."""
 
-    SUIVI_MS = 5000
-    SUIVI_MAX = 360  # 30 minutes
-
-    def __init__(self, c, parent=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("BatiScan – passer à Pro")
-        self.setMinimumWidth(360)
-        p = c.get("paiement_manuel") or {}
-        offres = c.get("offres") or []
+        self.setWindowTitle("BatiScan – activer la version Pro")
+        self.setMinimumWidth(380)
+        self.active = False
+        try:
+            self.contact = abonnement.contact()
+        except abonnement.ErreurAbonnement:
+            self.contact = {}
         v = QVBoxLayout(self)
-        titre = QLabel("<b>Offre Pro</b> : Monde v18 et Sahel 1 Pro, au choix pour un jour, "
-                       "une semaine ou un mois. Le pass démarre dès la vérification du paiement.")
+        titre = QLabel("<b>BatiScan Pro</b> : modèles en ligne Monde v18 et Sahel 1 Pro, sur ce poste.")
         titre.setWordWrap(True)
         v.addWidget(titre)
-        lignes = []
-        for o in offres:
-            prix = f"{milliers(o.get('prix') or 0)} {devise(o.get('devise'))}"
-            lignes.append(f"<tr><td><b>{o.get('nom')}</b></td><td align='right'>{prix}</td>"
-                          f"<td>{milliers(o.get('vignettes') or 0)} vignettes ≈ {decimal_fr(o.get('km2') or 0)} km²</td>"
-                          f"<td>motif <b>{o.get('reference')}</b></td></tr>")
-        tableau = QLabel("<table cellspacing='6'>" + "".join(lignes) + "</table>")
-        tableau.setTextInteractionFlags(tableau.textInteractionFlags() | Qt.TextInteractionFlag.TextSelectableByMouse)
-        v.addWidget(tableau)
-        if offres and offres[-1].get("prix_vignette"):
-            o = offres[-1]
-            unite = o["prix_vignette"]
-            par_km2 = unite * (o["vignettes"] / o["km2"]) if o.get("km2") else None
-            equiv = QLabel(f"Équivalence : 1 vignette ≈ {decimal_fr(unite)} {devise(o.get('devise'))}"
-                           + (f" ; 1 km² ≈ {milliers(round(o['vignettes'] / o['km2']))} vignettes ≈ "
-                              f"{milliers(round(par_km2, -1))} {devise(o.get('devise'))}" if par_km2 else "")
-                           + ". Le prix d'un pass court est proportionnel à celui du mois.")
-            equiv.setWordWrap(True)
-            v.addWidget(equiv)
-        self.active = False
-        self._transaction, self._tours = None, 0
-        self._minuterie = QTimer(self)
-        self._minuterie.timeout.connect(self._suivre)
-        if c.get("paiement_en_ligne"):
-            g = QGroupBox("Payer en ligne : " + (c.get("paiement_en_ligne_libelle") or "mobile money ou carte bancaire"))
-            gv = QVBoxLayout(g)
-            for o in offres:
-                b = QPushButton(f"Payer {o.get('nom')} : {milliers(o.get('prix') or 0)} {devise(o.get('devise'))}")
-                b.clicked.connect(lambda _=False, code=o["formule"]: self._payer(code))
-                gv.addWidget(b)
-            self.etat_paiement = QLabel("Le pass s'active tout seul dès que le paiement est confirmé.")
-            self.etat_paiement.setWordWrap(True)
-            gv.addWidget(self.etat_paiement)
-            v.addWidget(g)
-        if p.get("moyens"):
-            v.addWidget(QLabel("<b>Ou par transfert</b> (activation après vérification à la main) :"))
-        for m in p.get("moyens", []):
-            g = QGroupBox(m.get("nom", "Paiement"))
-            f = QFormLayout(g)
-            num = QLineEdit(m.get("numero", ""))
-            num.setReadOnly(True)
-            copier = QToolButton()
-            copier.setText("Copier")
-            copier.clicked.connect(lambda _=False, t=m.get("numero", ""): QApplication.clipboard().setText(t))
-            ligne = QWidget()
-            h = QHBoxLayout(ligne)
-            h.setContentsMargins(0, 0, 0, 0)
-            h.addWidget(num, 1)
-            h.addWidget(copier)
-            f.addRow("Numéro", ligne)
-            v.addWidget(g)
-        etapes = QLabel("" if not p.get("moyens") else
-            "1. Envoyez le prix du pass choisi au numéro ci-dessus.<br>"
-            "2. Indiquez son motif (par exemple " + (offres[0]["reference"] if offres else "") + ") dans le transfert.<br>"
-            "3. Gardez le numéro de transaction reçu par SMS."
-            + (f"<br><br>{p['delai']}" if p.get("delai") else "")
-            + (f"<br>Contact : {p['contact']}" if p.get("contact") else ""))
-        etapes.setWordWrap(True)
-        v.addWidget(etapes)
+        offres = self.contact.get("offres") or []
+        if offres:
+            t = QLabel("<br>".join(f"{o.get('nom', 'Pro')} : <b>{milliers(o.get('prix') or 0)} "
+                                   f"{devise(o.get('devise', 'XOF'))}</b>" for o in offres))
+            v.addWidget(t)
+
+        g = QGroupBox("1. Code de ce poste")
+        h = QHBoxLayout(g)
+        code = QLineEdit(abonnement.code_poste())
+        code.setReadOnly(True)
+        copier = QToolButton()
+        copier.setText("Copier")
+        copier.clicked.connect(lambda: QApplication.clipboard().setText(abonnement.code_poste()))
+        h.addWidget(code, 1)
+        h.addWidget(copier)
+        v.addWidget(g)
+
+        g = QGroupBox("2. Demander la licence et payer")
+        gv = QVBoxLayout(g)
+        self.b_whatsapp = QPushButton("Écrire sur WhatsApp")
+        self.b_whatsapp.setMinimumHeight(30)
+        self.b_whatsapp.clicked.connect(self._whatsapp)
+        self.b_whatsapp.setEnabled(bool(self.contact.get("whatsapp")))
+        gv.addWidget(self.b_whatsapp)
+        moyens = self.contact.get("paiement") or []
+        texte = ("Le message contient déjà le code de ce poste. "
+                 + ("Paiement : " + ", ".join(f"{m.get('nom')} {m.get('numero')}" for m in moyens) + ". "
+                    if moyens else "")
+                 + "Après le paiement, vous recevez votre clé de licence par WhatsApp.")
+        if not self.contact.get("whatsapp"):
+            texte = "Contact indisponible : vérifiez la connexion au serveur BatiScan (Compte, réglages avancés)."
+        aide = QLabel(texte)
+        aide.setWordWrap(True)
+        gv.addWidget(aide)
+        v.addWidget(g)
+
+        g = QGroupBox("3. Coller la clé de licence")
+        gv = QVBoxLayout(g)
+        self.cle = QLineEdit()
+        self.cle.setPlaceholderText("BSL1.…")
+        b = QPushButton("Activer")
+        b.clicked.connect(self._activer)
+        gv.addWidget(self.cle)
+        gv.addWidget(b)
+        note = QLabel("Une clé ne fonctionne que sur ce poste et ne peut être activée qu'une fois.")
+        note.setWordWrap(True)
+        gv.addWidget(note)
+        v.addWidget(g)
+        self.etat = QLabel("")
+        self.etat.setWordWrap(True)
+        v.addWidget(self.etat)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
 
-    def _payer(self, formule):
+    def _whatsapp(self):
+        from urllib.parse import quote
+        numero = "".join(c for c in self.contact.get("whatsapp", "") if c.isdigit())
+        message = (self.contact.get("message") or "Bonjour, je souhaite activer BatiScan Pro.") + \
+            f"\nCode de mon poste : {abonnement.code_poste()}"
+        QDesktopServices.openUrl(QUrl(f"https://wa.me/{numero}?text={quote(message)}"))
+
+    def _activer(self):
         try:
-            r = abonnement.initier_paiement(formule)
+            c = abonnement.activer(self.cle.text())
         except abonnement.ErreurAbonnement as e:
-            QMessageBox.warning(self, "BatiScan", f"Paiement impossible : {e}.")
+            QMessageBox.warning(self, "BatiScan", f"Activation impossible : {e}.")
             return
-        self._transaction, self._tours = r["transaction"], 0
-        QDesktopServices.openUrl(QUrl(r["url"]))
-        self.etat_paiement.setText(f"Page de paiement ouverte dans le navigateur ({milliers(r['montant'])} "
-                                   f"{devise(r['devise'])}). En attente de la confirmation…")
-        self._minuterie.start(self.SUIVI_MS)
-
-    def _suivre(self):
-        self._tours += 1
-        try:
-            e = abonnement.etat_paiement(self._transaction)
-        except abonnement.ErreurAbonnement:
-            e = {"statut": "en_attente"}
-        statut = e.get("statut")
-        if statut == "payee":
-            self._minuterie.stop()
-            self.active = True
-            self.etat_paiement.setText("<b>Paiement confirmé : " + resume(e.get("compte")) + "</b>")
-            QMessageBox.information(self, "BatiScan", "Paiement confirmé, votre pass Pro est actif.")
-        elif statut in ("refusee", "anomalie"):
-            self._minuterie.stop()
-            self.etat_paiement.setText("Le paiement n'a pas abouti. Rien n'a été activé ; vous pouvez réessayer.")
-        elif self._tours >= self.SUIVI_MAX:
-            self._minuterie.stop()
-            self.etat_paiement.setText("Toujours en attente. Si vous avez payé, le pass s'activera dès la "
-                                       "confirmation : rouvrez le compte plus tard.")
-
-    def done(self, r):
-        self._minuterie.stop()
-        super().done(r)
+        self.active = True
+        self.cle.clear()
+        self.etat.setText("<b>Activé : " + resume(c) + "</b>")
+        QMessageBox.information(self, "BatiScan", "BatiScan Pro est activé sur ce poste.")
 
 
 class BandeauCompte(QWidget):
@@ -210,8 +177,8 @@ class BandeauCompte(QWidget):
         self.texte = QLabel()
         self.texte.setWordWrap(True)
         self.pro = QToolButton()
-        self.pro.setText("Pro")
-        self.pro.setToolTip("Passer à l'offre Pro")
+        self.pro.setText("Activer Pro")
+        self.pro.setToolTip("Activer la version Pro sur ce poste (licence)")
         self.pro.clicked.connect(self._pro)
         b = QToolButton()
         b.setText("Compte…")
@@ -256,11 +223,11 @@ class DialogueCompte(QDialog):
         self.etat.setWordWrap(True)
         v.addWidget(self.etat)
 
-        g = QGroupBox("Clé d'activation")
+        g = QGroupBox("Clé de licence ou clé d'essai gratuite")
         f = QFormLayout(g)
         self.cle = QLineEdit()
         self.cle.setEchoMode(QLineEdit.EchoMode.Password)
-        self.cle.setPlaceholderText("bsk_…")
+        self.cle.setPlaceholderText("BSL1.… ou bsk_…")
         b_act = QPushButton("Activer")
         b_act.clicked.connect(self._activer)
         self.b_sortir = QPushButton("Retirer la clé de ce poste")
@@ -270,7 +237,7 @@ class DialogueCompte(QDialog):
         f.addRow(self.b_sortir)
         v.addWidget(g)
 
-        g = QGroupBox("Pas encore de clé ? Offre gratuite, sans carte bancaire")
+        g = QGroupBox("Essai gratuit : clé reçue par courriel")
         f = QFormLayout(g)
         self.courriel = QLineEdit()
         self.courriel.setPlaceholderText("votre.adresse@exemple.org")
@@ -280,8 +247,8 @@ class DialogueCompte(QDialog):
         f.addRow(b_inscr)
         v.addWidget(g)
 
-        self.b_pro = QPushButton("Passer à Pro")
-        self.b_pro.clicked.connect(lambda: ouvrir_pro(self, self._compte))
+        self.b_pro = QPushButton("Activer la version Pro")
+        self.b_pro.clicked.connect(self._pro)
         v.addWidget(self.b_pro)
 
         avance = QToolButton()
@@ -327,6 +294,10 @@ class DialogueCompte(QDialog):
             self.etat.setText(texte)
         self.b_sortir.setEnabled(bool(abonnement.cle_enregistree()))
         self.b_pro.setVisible(c is None or bool(c.get("gratuit")))
+
+    def _pro(self):
+        if ouvrir_pro(self):
+            self._maj()
 
     def _changer_adresse(self):
         abonnement.definir_url(self.adresse.text())

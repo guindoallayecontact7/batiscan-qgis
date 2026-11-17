@@ -134,6 +134,7 @@ def _appel(chemin_api, corps=None, entetes=None, cle=None, sans_cle=False, type_
         raise ErreurAbonnement("l'adresse du serveur BatiScan n'est pas configurée (bouton Compte, réglages avancés)")
     r = QNetworkRequest(QUrl(base + chemin_api))
     r.setTransferTimeout(delai_ms)  # serveur absent : ne pas figer QGIS
+    r.setRawHeader(b"X-Poste", code_poste().encode("ascii"))  # une licence ne vaut que pour ce poste
     if not sans_cle:
         r.setRawHeader(b"Authorization", b"Bearer " + (cle or _cle()).encode("ascii"))
     # jamais de réponse tirée du cache disque de QGIS : chaque appel doit être vérifié par le serveur
@@ -167,25 +168,86 @@ def compte(cle=None):
 
 
 def activer(cle):
-    """Vérifie la clé auprès du serveur puis l'enregistre. Renvoie l'état du compte."""
+    """Vérifie la clé (licence ou clé gratuite) auprès du serveur puis l'enregistre. Renvoie l'état du compte."""
     cle = (cle or "").strip()
     if not cle:
-        raise ErreurAbonnement("collez la clé reçue par courriel")
+        raise ErreurAbonnement("collez la clé reçue")
+    if not licence_pour_ce_poste(cle):
+        raise ErreurAbonnement(f"cette clé de licence a été créée pour un autre poste ; le code de ce poste est "
+                               f"{code_poste()}")
     c = compte(cle)
     enregistrer_cle(cle)
     return c
 
 
-def initier_paiement(formule, quantite=1):
-    """Paiement en ligne d'un pass : le serveur renvoie l'adresse de la page de paiement CinetPay."""
-    corps = json.dumps({"formule": formule, "quantite": quantite}).encode("utf-8")
-    return json.loads(bytes(_appel("/v1/paiement/initier", corps, type_corps="application/json",
-                                   delai_ms=45000).content()))
+def contact():
+    """WhatsApp du vendeur, offres de licence et moyens de paiement (sans clé)."""
+    return json.loads(bytes(_appel("/v1/contact", sans_cle=True).content()))
 
 
-def etat_paiement(transaction):
-    """État d'un paiement en ligne (le serveur le revérifie auprès de CinetPay)."""
-    return json.loads(bytes(_appel(f"/v1/paiement/{transaction}", delai_ms=45000).content()))
+# ------------------------------------------------------------------ licence par poste
+_POSTE = None
+
+
+def _identifiant_machine():
+    """Identifiant stable de l'ordinateur (pas de donnée personnelle : il n'est envoyé que haché)."""
+    import platform
+    import subprocess
+    import uuid
+    systeme = platform.system()
+    try:
+        if systeme == "Windows":
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+                return winreg.QueryValueEx(k, "MachineGuid")[0]
+        if systeme == "Darwin":
+            sortie = subprocess.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True,
+                                    text=True, timeout=5).stdout
+            for ligne in sortie.splitlines():
+                if "IOPlatformUUID" in ligne:
+                    return ligne.split('"')[-2]
+        for chemin in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            try:
+                with open(chemin, encoding="ascii") as fichier:
+                    return fichier.read().strip()
+            except OSError:
+                pass
+    except Exception:
+        pass
+    return str(uuid.getnode())
+
+
+def code_poste():
+    """Code du poste à donner au vendeur : 12 caractères, toujours les mêmes sur cet ordinateur."""
+    global _POSTE
+    if _POSTE is None:
+        import base64
+        import hashlib
+        h = hashlib.sha256(("batiscan-poste:" + _identifiant_machine()).encode("utf-8")).digest()
+        brut = base64.b32encode(h).decode("ascii")[:12]
+        _POSTE = "-".join(brut[i:i + 4] for i in range(0, 12, 4))
+    return _POSTE
+
+
+def lire_licence(cle):
+    """Contenu d'une clé de licence (sans vérifier la signature : c'est le serveur qui la vérifie).
+
+    Sert à prévenir tout de suite le client si la clé a été faite pour un autre poste."""
+    import base64
+    cle = (cle or "").strip()
+    if not cle.startswith("BSL1.") or cle.count(".") != 2:
+        return None
+    try:
+        d = cle.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(d + "=" * (-len(d) % 4)))
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def licence_pour_ce_poste(cle):
+    d = lire_licence(cle)
+    return d is None or d.get("p") == code_poste().replace("-", "")
 
 
 def demander_cle(courriel):
