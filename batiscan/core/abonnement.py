@@ -38,6 +38,15 @@ CATALOGUE = [
         "distant": "monde_v18",
         "licence": "abonnement",
     },
+    {
+        "id": "abonnement_sahel1",
+        "nom": "Sahel 1 Pro (en ligne)",
+        "description": "Sahel 1 en pleine précision sur le serveur BatiScan : villages, bourgs et villes du Sahel, "
+                       "maisons accolées séparées. Offre Pro (30 cm/px, connexion internet requise)",
+        "type": "segmenteur",
+        "distant": "sahel1",
+        "licence": "abonnement",
+    },
 ]
 
 

@@ -1,7 +1,7 @@
 """Outils carte pour définir la zone de détection : polygone dessiné ou point central."""
 
-from qgis.core import QgsGeometry, QgsPointXY, QgsWkbTypes
-from qgis.gui import QgsMapTool, QgsRubberBand
+from qgis.core import Qgis, QgsGeometry, QgsPointXY, QgsVectorLayer, QgsWkbTypes
+from qgis.gui import QgsMapTool, QgsMapToolCapture, QgsRubberBand, QgsVertexMarker
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QColor
 
@@ -15,53 +15,119 @@ def bande(canvas, type_geom):
 
 
 class OutilPolygone(QgsMapTool):
-    """Clic gauche : ajoute un sommet ; clic droit ou double-clic : ferme le polygone ; Échap : annule."""
+    """Contour de la zone, sommet par sommet, la zone se remplit pendant le tracé.
 
-    def __init__(self, canvas, fini):
+    Clic gauche : sommet. Fermer : recliquer sur le premier sommet (il passe au vert), double-clic,
+    Entrée ou clic droit. Retour arrière ou Ctrl+Z : retire le dernier sommet. Échap : recommence.
+    """
+
+    PROCHE_PX = 12
+
+    def __init__(self, canvas, fini, aide=None):
         super().__init__(canvas)
         self.fini = fini  # fini(QgsGeometry dans le SCR de la carte)
-        self.points = []
+        self.aide = aide or (lambda texte: None)
+        self.points, self.ecran = [], []
+        self._ignorer_relache = False
         self.trace = bande(canvas, QgsWkbTypes.GeometryType.PolygonGeometry)
+        self.premier = QgsVertexMarker(canvas)
+        self.premier.setIconType(QgsVertexMarker.IconType.ICON_CIRCLE)
+        self.premier.setIconSize(14)
+        self.premier.setPenWidth(3)
+        self.premier.setVisible(False)
         self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def activate(self):
+        super().activate()
+        self._conseil()
+
+    def _conseil(self):
+        n = len(self.points)
+        if n == 0:
+            self.aide("Cliquez sur la carte pour placer le premier point de la zone.")
+        elif n < 3:
+            self.aide("Continuez à cliquer pour tracer le contour.")
+        else:
+            self.aide("Recliquez sur le premier point (vert), double-cliquez ou appuyez sur Entrée pour fermer.")
+
+    def _proche_du_premier(self, pos):
+        return len(self.ecran) >= 3 and (pos - self.ecran[0]).manhattanLength() <= self.PROCHE_PX
 
     def _redessiner(self, survol=None):
         pts = self.points + ([survol] if survol is not None else [])
         self.trace.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
         for i, p in enumerate(pts):
             self.trace.addPoint(p, i == len(pts) - 1)
+        if self.points:
+            self.premier.setCenter(self.points[0])
+            self.premier.setVisible(True)
+        else:
+            self.premier.setVisible(False)
 
     def canvasMoveEvent(self, e):
-        if self.points:
-            self._redessiner(self.toMapCoordinates(e.pos()))
+        if not self.points:
+            return
+        proche = self._proche_du_premier(e.pos())
+        self.premier.setColor(QColor(30, 160, 60) if proche else QColor(230, 120, 0))
+        self._redessiner(self.points[0] if proche else self.toMapCoordinates(e.pos()))
 
     def canvasReleaseEvent(self, e):
+        if self._ignorer_relache:  # fin d'un double-clic
+            self._ignorer_relache = False
+            return
         if e.button() == Qt.MouseButton.RightButton:
             self._terminer()
             return
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
+        if self._proche_du_premier(e.pos()):
+            self._terminer()
+            return
         self.points.append(QgsPointXY(self.toMapCoordinates(e.pos())))
+        self.ecran.append(e.pos())
         self._redessiner()
+        self._conseil()
 
     def canvasDoubleClickEvent(self, e):
+        self._ignorer_relache = True
         self._terminer()
 
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key.Key_Escape:
-            self.points = []
-            self.trace.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
-        elif e.key() == Qt.Key.Key_Backspace and self.points:
-            self.points.pop()
+        k = e.key()
+        if k == Qt.Key.Key_Escape:
+            self.points, self.ecran = [], []
             self._redessiner()
+            self._conseil()
+        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._terminer()
+        elif (k in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete) or
+              (k == Qt.Key.Key_Z and e.modifiers() & Qt.KeyboardModifier.ControlModifier)) and self.points:
+            self.points.pop()
+            self.ecran.pop()
+            self._redessiner()
+            self._conseil()
+        else:
+            e.ignore()
 
     def _terminer(self):
-        # un double-clic ajoute deux fois le dernier sommet : on retire les doublons consécutifs
+        # un double-clic peut ajouter deux fois le dernier sommet : on retire les doublons consécutifs
         pts = [p for i, p in enumerate(self.points) if i == 0 or p != self.points[i - 1]]
-        self.points = []
-        self.trace.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
-        if len(pts) >= 3:
-            self.fini(QgsGeometry.fromPolygonXY([pts + [pts[0]]]))
+        if len(pts) < 3:
+            self.aide("Il faut au moins 3 points pour fermer la zone.")
+            return
+        self.points, self.ecran = [], []
+        self._redessiner()
+        g = QgsGeometry.fromPolygonXY([pts + [pts[0]]]).makeValid()
+        if not g.isEmpty() and g.area() > 0:
+            self.fini(g)
 
     def deactivate(self):
+        # l'outil n'est jamais réactivé (un nouveau est créé à chaque tracé) : on retire ses dessins
         self.trace.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
+        scene = self.canvas().scene()
+        for item in (self.trace, self.premier):
+            if item.scene() is scene:
+                scene.removeItem(item)
         super().deactivate()
 
 
@@ -78,55 +144,30 @@ class OutilPoint(QgsMapTool):
             self.fini(QgsPointXY(self.toMapCoordinates(e.pos())))
 
 
-class OutilCrayon(QgsMapTool):
-    """Dessin à main levée : clic gauche maintenu pour tracer, relâcher pour fermer ; Échap annule."""
+class OutilLimiteQgis(QgsMapToolCapture):
+    """Outil de numérisation de QGIS lui-même, en mode polygone, pour la limite de la zone.
 
-    PAS_PX = 4  # un sommet tous les 4 pixels d'écran environ
+    Mêmes gestes que pour dessiner un polygone dans une couche : clic gauche pour chaque sommet,
+    clic droit pour fermer, Retour arrière pour retirer le dernier sommet, Échap pour annuler,
+    accrochage et numérisation avancée de QGIS. Rien n'est écrit dans une couche : la géométrie
+    est seulement renvoyée à BatiScan.
+    """
 
-    def __init__(self, canvas, fini):
-        super().__init__(canvas)
-        self.fini = fini  # fini(QgsGeometry dans le SCR de la carte)
-        self.points = []
-        self.dernier = None
-        self.trace = bande(canvas, QgsWkbTypes.GeometryType.PolygonGeometry)
-        self.setCursor(Qt.CursorShape.CrossCursor)
+    def __init__(self, canvas, cad, fini):
+        super().__init__(canvas, cad, QgsMapToolCapture.CaptureMode.CapturePolygon)
+        self.fini = fini  # fini(QgsGeometry, SCR de la géométrie)
+        self.setCurrentCaptureTechnique(Qgis.CaptureTechnique.StraightSegments)
 
-    def canvasPressEvent(self, e):
-        if e.button() != Qt.MouseButton.LeftButton:
-            return
-        self.points = [QgsPointXY(self.toMapCoordinates(e.pos()))]
-        self.dernier = e.pos()
-        self.trace.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
-        self.trace.addPoint(self.points[0], True)
+    def capabilities(self):
+        return QgsMapToolCapture.Capability.NoCapabilities
 
-    def canvasMoveEvent(self, e):
-        if self.dernier is None:
-            return
-        if (e.pos() - self.dernier).manhattanLength() < self.PAS_PX:
-            return
-        self.dernier = e.pos()
-        p = QgsPointXY(self.toMapCoordinates(e.pos()))
-        self.points.append(p)
-        self.trace.addPoint(p, True)
+    def supportsTechnique(self, technique):
+        return technique in (Qgis.CaptureTechnique.StraightSegments, Qgis.CaptureTechnique.Streaming)
 
-    def canvasReleaseEvent(self, e):
-        if self.dernier is None or e.button() != Qt.MouseButton.LeftButton:
-            return
-        pts, self.points, self.dernier = self.points, [], None
-        self.trace.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
-        if len(pts) < 3:
-            return
-        g = QgsGeometry.fromPolygonXY([pts + [pts[0]]])
-        # tracé à la main : on lisse les petits tremblements et on répare un contour qui se recoupe
-        g = g.simplify(self.canvas().mapUnitsPerPixel() * 1.5).makeValid()
+    def polygonCaptured(self, polygone):
+        g = QgsGeometry(polygone.clone()).makeValid()
+        # avec une couche vecteur active, QGIS rend la géométrie dans le SCR de cette couche
+        couche = self.canvas().currentLayer()
+        crs = couche.crs() if isinstance(couche, QgsVectorLayer) else self.canvas().mapSettings().destinationCrs()
         if not g.isEmpty() and g.area() > 0:
-            self.fini(g)
-
-    def keyPressEvent(self, e):
-        if e.key() == Qt.Key.Key_Escape:
-            self.points, self.dernier = [], None
-            self.trace.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
-
-    def deactivate(self):
-        self.trace.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
-        super().deactivate()
+            self.fini(g, crs)

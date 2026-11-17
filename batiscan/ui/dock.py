@@ -61,7 +61,7 @@ from ..core.sam_onnx import SamOnnx
 from ..core.tasks import TacheAuto, TacheJeuEntrainement, TachePoints, _mesureur, champs_emprises, couche_memoire
 from .outil_clic import OutilClic
 from .compte import BandeauCompte, ouvrir_pro
-from .outil_zone import OutilCrayon, OutilPoint, OutilPolygone, bande
+from .outil_zone import OutilLimiteQgis, OutilPoint, OutilPolygone, bande
 
 REGULARISATIONS = [("auto", "Auto (rectangle, cercle ou contour)"), ("rectangle", "Rectangle orienté"),
                    ("simplifie", "Contour simplifié"), ("brut", "Contour brut")]
@@ -135,24 +135,29 @@ class DockBatiScan(QDockWidget):
         self._sam_interactif = None
         self._derniere_multi = None
 
-        tabs = QTabWidget()
-        tabs.setUsesScrollButtons(True)
-        tabs.setDocumentMode(True)
-        for page, court, long_ in ((self._onglet_auto(), "Auto", "Détection automatique sur une zone"),
-                                   (self._onglet_points(), "Points", "Points → emprises"),
-                                   (self._onglet_clic(), "Clic", "Un clic par toit"),
-                                   (self._onglet_multi(), "Multi", "Multi-localités"),
-                                   (self._onglet_qc(), "Contrôle", "Contrôle qualité"),
-                                   (self._onglet_jeu(), "Jeu", "Jeu d'entraînement"),
-                                   (self._onglet_modeles(), "Modèles", "Modèles")):
-            tabs.setTabToolTip(tabs.addTab(page, court), long_)
+        if prive.actif():
+            # édition personnelle : tous les outils
+            contenu = QTabWidget()
+            contenu.setUsesScrollButtons(True)
+            contenu.setDocumentMode(True)
+            for page, court, long_ in ((self._onglet_auto(), "Auto", "Détection automatique sur une zone"),
+                                       (self._onglet_points(), "Points", "Points → emprises"),
+                                       (self._onglet_clic(), "Clic", "Un clic par toit"),
+                                       (self._onglet_multi(), "Multi", "Multi-localités"),
+                                       (self._onglet_qc(), "Contrôle", "Contrôle qualité"),
+                                       (self._onglet_jeu(), "Jeu", "Jeu d'entraînement"),
+                                       (self._onglet_modeles(), "Modèles", "Modèles")):
+                contenu.setTabToolTip(contenu.addTab(page, court), long_)
+        else:
+            # version publiée : une seule page, image → modèle → zone → lancer
+            contenu = self._onglet_auto()
         self.bandeau = BandeauCompte()
         corps = QWidget()
         cv = QVBoxLayout(corps)
         cv.setContentsMargins(0, 0, 0, 0)
         cv.setSpacing(2)
         cv.addWidget(self.bandeau)
-        cv.addWidget(tabs, 1)
+        cv.addWidget(contenu, 1)
         self.setWidget(corps)
         self.setMinimumWidth(260)
 
@@ -176,8 +181,11 @@ class DockBatiScan(QDockWidget):
         return c
 
     def _rafraichir_combos(self):
-        for c, t in ((self.pt_modele, "sam"), (self.clic_modele, "sam"), (self.auto_modele, "segmenteur"),
-                     (self.multi_modele, "segmenteur")):
+        for nom, t in (("pt_modele", "sam"), ("clic_modele", "sam"), ("auto_modele", "segmenteur"),
+                       ("multi_modele", "segmenteur")):
+            c = getattr(self, nom, None)
+            if c is None:  # onglet absent de la version publiée
+                continue
             actuel = c.currentText()
             c.clear()
             for m in models.tous(t):
@@ -409,12 +417,13 @@ class DockBatiScan(QDockWidget):
         self.auto_emprise.setCurrentExtent(self.iface.mapCanvas().extent(),
                                            self.iface.mapCanvas().mapSettings().destinationCrs())
         self.auto_type_zone = QComboBox()
-        self.auto_type_zone.addItem("Emprise (rectangle)", "rectangle")
-        self.auto_type_zone.addItem("Limites : couche de polygones", "couche")
-        self.auto_type_zone.addItem("Polygone dessiné sur la carte", "dessin")
+        self.auto_type_zone.addItem("Dessiner la zone sur la carte", "dessin")
         self.auto_type_zone.addItem("Rayon autour d'un point", "rayon")
+        self.auto_type_zone.addItem("Limites : couche de polygones", "couche")
+        self.auto_type_zone.addItem("Emprise (rectangle)", "rectangle")
         self.auto_type_zone.setToolTip("Les zones autres que le rectangle sont réservées aux modèles en ligne.")
         self.auto_pages_zone = QStackedWidget()
+        self._pages_zone = {"rectangle": self.auto_emprise}
         self.auto_pages_zone.addWidget(self.auto_emprise)
         page = QWidget()
         pv = QVBoxLayout(page)
@@ -423,6 +432,7 @@ class DockBatiScan(QDockWidget):
         self.auto_limites_sel = QCheckBox("Entités sélectionnées seulement")
         pv.addWidget(self.auto_limites)
         pv.addWidget(self.auto_limites_sel)
+        self._pages_zone["couche"] = page
         self.auto_pages_zone.addWidget(page)
         page = QWidget()
         pv = QVBoxLayout(page)
@@ -430,18 +440,20 @@ class DockBatiScan(QDockWidget):
         ligne = QWidget()
         lh = QHBoxLayout(ligne)
         lh.setContentsMargins(0, 0, 0, 0)
-        b = QPushButton("Crayon")
-        b.setToolTip("Main levée : maintenez le clic gauche et tracez le contour ; relâchez pour fermer.")
-        b.clicked.connect(lambda: self._dessiner_zone(crayon=True))
+        b = QPushButton("Dessiner la zone")
+        b.setMinimumHeight(30)
+        b.setToolTip("Comme pour dessiner un polygone dans QGIS : clic gauche pour chaque sommet, clic droit "
+                     "pour fermer, Retour arrière pour retirer le dernier sommet, Échap pour annuler.")
+        b.clicked.connect(self._dessiner_zone)
+        lh.addWidget(b, 1)
+        b = QPushButton("Effacer")
+        b.clicked.connect(self._effacer_zone)
         lh.addWidget(b)
-        b = QPushButton("Point par point")
-        b.setToolTip("Clic gauche : sommet ; clic droit ou double-clic : fermer ; Retour arrière : "
-                     "retirer le dernier sommet ; Échap : recommencer.")
-        b.clicked.connect(lambda: self._dessiner_zone(crayon=False))
-        lh.addWidget(b)
-        self.auto_dessin_txt = QLabel("Aucun polygone dessiné.")
         pv.addWidget(ligne)
+        self.auto_dessin_txt = QLabel("Aucune zone dessinée.")
+        self.auto_dessin_txt.setWordWrap(True)
         pv.addWidget(self.auto_dessin_txt)
+        self._pages_zone["dessin"] = page
         self.auto_pages_zone.addWidget(page)
         page = QWidget()
         pv = QVBoxLayout(page)
@@ -454,13 +466,16 @@ class DockBatiScan(QDockWidget):
         pv.addWidget(b)
         pv.addWidget(self.auto_rayon)
         pv.addWidget(self.auto_point_txt)
+        self._pages_zone["rayon"] = page
         self.auto_pages_zone.addWidget(page)
-        self.auto_type_zone.currentIndexChanged.connect(self.auto_pages_zone.setCurrentIndex)
-        self.auto_type_zone.currentIndexChanged.connect(self._montrer_zone)
+        self.auto_type_zone.currentIndexChanged.connect(self._changer_type_zone)
+        self.auto_modele.currentIndexChanged.connect(self._zone_selon_modele)
         self._zone_dessin = None  # (géométrie, SCR de la carte)
         self._zone_point = None   # (point, SCR de la carte)
         self._bande_zone = None
         self._outil_avant_zone = None
+        self._zone_selon_modele()
+        self._changer_type_zone(lancer_dessin=False)
         self.auto_res = _spin(0, 0, 5, 0.05, 2, "m/px")
         self.auto_res.setSpecialValueText("celle du modèle")
         self.auto_seuil = _spin(0, 0, 1, 0.05, 2)
@@ -476,10 +491,23 @@ class DockBatiScan(QDockWidget):
         f.addRow("Modèle", self.auto_modele)
         f.addRow("Zone", self.auto_type_zone)
         f.addRow("", self.auto_pages_zone)
-        f.addRow("Résolution", self.auto_res)
-        f.addRow("Seuil de probabilité", self.auto_seuil)
-        f.addRow("Surface minimale", self.auto_amin)
-        f.addRow("Forme", self.auto_reg)
+        # réglages fins repliés : la plupart des utilisateurs gardent ceux du modèle
+        avance = QToolButton()
+        avance.setText("Options avancées")
+        avance.setCheckable(True)
+        avance.setAutoRaise(True)
+        options = QWidget()
+        fo = QFormLayout(options)
+        fo.setContentsMargins(0, 0, 0, 0)
+        fo.addRow("Résolution", self.auto_res)
+        fo.addRow("Seuil de probabilité", self.auto_seuil)
+        fo.addRow("Surface minimale", self.auto_amin)
+        fo.addRow("Forme", self.auto_reg)
+        options.setVisible(False)
+        avance.toggled.connect(options.setVisible)
+        f.addRow(avance)
+        f.addRow(options)
+        btn.setMinimumHeight(34)
         f.addRow(btn)
         return self._scroll(w)
 
@@ -539,6 +567,20 @@ class DockBatiScan(QDockWidget):
             else:
                 QMessageBox.warning(self, "BatiScan", f"Compte BatiScan : {e}.")
             return False
+        ident = tache.chemin[len(abonnement.PREFIXE):]
+        if ident not in (c.get("modeles") or []):
+            q = QMessageBox(self)
+            q.setWindowTitle("BatiScan")
+            q.setIcon(QMessageBox.Icon.Information)
+            q.setText("Ce modèle fait partie de l'offre Pro.")
+            q.setInformativeText("Votre offre actuelle comprend : "
+                                 + (", ".join(c.get("modeles") or []) or "aucun modèle en ligne") + ".")
+            pro = q.addButton("Passer à Pro", QMessageBox.ButtonRole.AcceptRole)
+            q.addButton(QMessageBox.StandardButton.Cancel)
+            q.exec()
+            if q.clickedButton() is pro:
+                ouvrir_pro(self, c)
+            return False
         reste = c.get("vignettes_restantes")
         if reste is None:
             return True
@@ -592,21 +634,55 @@ class DockBatiScan(QDockWidget):
         else:
             canvas.unsetMapTool(canvas.mapTool())
 
-    def _dessiner_zone(self, crayon=False):
-        crs = self.iface.mapCanvas().mapSettings().destinationCrs()
+    def _zone_selon_modele(self, *_):
+        """Modèle en ligne : on propose d'abord de dessiner la zone ; modèle local : le rectangle."""
+        m = self.auto_modele.currentData() or {}
+        mode = self.auto_type_zone.currentData()
+        voulu = None
+        if m.get("distant") and mode == "rectangle":
+            voulu = "dessin"
+        elif not m.get("distant") and mode != "rectangle":
+            voulu = "rectangle"
+        if voulu:
+            self.auto_type_zone.setCurrentIndex(self.auto_type_zone.findData(voulu))
 
-        def fini(geom):
+    def _changer_type_zone(self, *_, lancer_dessin=True):
+        mode = self.auto_type_zone.currentData()
+        self.auto_pages_zone.setCurrentWidget(self._pages_zone[mode])
+        self._montrer_zone()
+        # comme TerraLab : choisir « Dessiner » active tout de suite l'outil sur la carte
+        if lancer_dessin and mode == "dessin" and self._zone_dessin is None and self.isVisible():
+            self._dessiner_zone()
+
+    def _effacer_zone(self):
+        self._zone_dessin = None
+        self._montrer_zone()
+        self.auto_dessin_txt.setText("Aucune zone dessinée.")
+
+    def _dessiner_zone(self, *_):
+        canvas = self.iface.mapCanvas()
+        crs_carte = canvas.mapSettings().destinationCrs()
+
+        def fini(geom, crs=crs_carte):
             self._zone_dessin = (geom, crs)
             self._rendre_outil()
             self._montrer_zone()
 
-        if crayon:
-            self._outil_zone(OutilCrayon(self.iface.mapCanvas(), fini))
-            self._msg("Crayon : maintenez le clic gauche et tracez le contour de la zone, relâchez pour fermer.",
-                      duree=8)
+        def aide(texte):
+            self.auto_dessin_txt.setText(texte)
+            self.iface.statusBarIface().showMessage("BatiScan : " + texte, 6000)
+
+        self._zone_dessin = None
+        self._montrer_zone()
+        cad = self.iface.cadDockWidget() if hasattr(self.iface, "cadDockWidget") else None
+        if cad is not None:
+            # outil de numérisation de QGIS : mêmes gestes que pour dessiner un polygone dans une couche
+            self._outil_zone(OutilLimiteQgis(canvas, cad, fini))
+            aide("Clic gauche pour chaque sommet, clic droit pour fermer la zone "
+                 "(Retour arrière : retirer le dernier sommet, Échap : annuler).")
         else:
-            self._outil_zone(OutilPolygone(self.iface.mapCanvas(), fini))
-            self._msg("Dessinez la zone : clic gauche pour chaque sommet, clic droit pour fermer.", duree=8)
+            self._outil_zone(OutilPolygone(canvas, fini, aide))
+        canvas.setFocus()
 
     def _choisir_point_zone(self):
         crs = self.iface.mapCanvas().mapSettings().destinationCrs()
@@ -1062,6 +1138,8 @@ class DockBatiScan(QDockWidget):
         return w
 
     def _remplir_liste_modeles(self):
+        if not hasattr(self, "liste_modeles"):
+            return
         self.liste_modeles.clear()
         for m in models.tous():
             etat = "en ligne" if m.get("distant") else "intégré" if m.get("integre") else ("installé" if models.chemins(m) else
