@@ -421,7 +421,8 @@ class DockBatiScan(QDockWidget):
         self.auto_type_zone.addItem("Rayon autour d'un point", "rayon")
         self.auto_type_zone.addItem("Limites : couche de polygones", "couche")
         self.auto_type_zone.addItem("Emprise (rectangle)", "rectangle")
-        self.auto_type_zone.setToolTip("Les zones autres que le rectangle sont réservées aux modèles en ligne.")
+        self.auto_type_zone.setToolTip("Zone de détection : dessin sur la carte, cercle autour d'un point, "
+                                       "limites d'une couche de polygones ou rectangle. Tous les modèles.")
         self.auto_pages_zone = QStackedWidget()
         self._pages_zone = {"rectangle": self.auto_emprise}
         self.auto_pages_zone.addWidget(self.auto_emprise)
@@ -469,12 +470,10 @@ class DockBatiScan(QDockWidget):
         self._pages_zone["rayon"] = page
         self.auto_pages_zone.addWidget(page)
         self.auto_type_zone.currentIndexChanged.connect(self._changer_type_zone)
-        self.auto_modele.currentIndexChanged.connect(self._zone_selon_modele)
         self._zone_dessin = None  # (géométrie, SCR de la carte)
         self._zone_point = None   # (point, SCR de la carte)
         self._bande_zone = None
         self._outil_avant_zone = None
-        self._zone_selon_modele()
         self._changer_type_zone(lancer_dessin=False)
         self.auto_res = _spin(0, 0, 5, 0.05, 2, "m/px")
         self.auto_res.setSpecialValueText("celle du modèle")
@@ -527,12 +526,6 @@ class DockBatiScan(QDockWidget):
             tr = QgsCoordinateTransform(self.auto_emprise.outputCrs(), source.crs, QgsProject.instance())
             ext = tr.transformBoundingBox(ext)
         else:
-            if not self.auto_modele.currentData().get("distant"):
-                QMessageBox.information(
-                    self, "BatiScan", "Les limites en polygones, le polygone dessiné et le rayon autour d'un point "
-                    "sont réservés aux modèles en ligne (« Monde v18 (en ligne) »). "
-                    "Avec ce modèle, utilisez l'emprise rectangulaire.")
-                return
             try:
                 zone = self._zone_auto(source)
             except zones.ZoneVide as e:
@@ -635,18 +628,6 @@ class DockBatiScan(QDockWidget):
             canvas.setMapTool(avant)
         else:
             canvas.unsetMapTool(canvas.mapTool())
-
-    def _zone_selon_modele(self, *_):
-        """Modèle en ligne : on propose d'abord de dessiner la zone ; modèle local : le rectangle."""
-        m = self.auto_modele.currentData() or {}
-        mode = self.auto_type_zone.currentData()
-        voulu = None
-        if m.get("distant") and mode == "rectangle":
-            voulu = "dessin"
-        elif not m.get("distant") and mode != "rectangle":
-            voulu = "rectangle"
-        if voulu:
-            self.auto_type_zone.setCurrentIndex(self.auto_type_zone.findData(voulu))
 
     def _changer_type_zone(self, *_, lancer_dessin=True):
         mode = self.auto_type_zone.currentData()
