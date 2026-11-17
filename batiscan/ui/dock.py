@@ -33,6 +33,7 @@ from qgis.PyQt.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
@@ -46,7 +47,7 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 
-from ..core import models, prive, qc
+from ..core import abonnement, models, prive, qc
 from ..core.image_source import SourceImage
 from ..core.localites import champ_nom, exporter_tableau, points_depuis_tableau
 from ..core.localites import ouvrir as ouvrir_localites
@@ -832,6 +833,19 @@ class DockBatiScan(QDockWidget):
             acces.setConfigId(prive.authcfg())
             acces.selectedConfigIdChanged.connect(prive.definir_authcfg)
             v.addWidget(acces)
+        v.addWidget(QLabel("Abonnement BatiScan (modèles calculés sur le serveur) : adresse du serveur, puis "
+                           "clé d'accès (configuration « Basic », clé dans le mot de passe) :"))
+        adresse = QLineEdit(abonnement.url())
+        adresse.setPlaceholderText("https://…")
+        adresse.editingFinished.connect(lambda: abonnement.definir_url(adresse.text()))
+        v.addWidget(adresse)
+        cle = QgsAuthConfigSelect(w)
+        cle.setConfigId(abonnement.authcfg())
+        cle.selectedConfigIdChanged.connect(abonnement.definir_authcfg)
+        v.addWidget(cle)
+        b5 = QPushButton("Vérifier mon abonnement")
+        b5.clicked.connect(self._verifier_abonnement)
+        v.addWidget(b5)
         self.cb_gpu = QCheckBox("Utiliser le GPU si possible")
         self.cb_gpu.setChecked(self._gpu())
         self.cb_gpu.toggled.connect(lambda x: QgsSettings().setValue("batiscan/gpu", x))
@@ -845,7 +859,7 @@ class DockBatiScan(QDockWidget):
     def _remplir_liste_modeles(self):
         self.liste_modeles.clear()
         for m in models.tous():
-            etat = "intégré" if m.get("integre") else ("installé" if models.chemins(m) else
+            etat = "abonnement" if m.get("distant") else "intégré" if m.get("integre") else ("installé" if models.chemins(m) else
                                                         "à télécharger (privé)" if m.get("prive") else "à télécharger")
             usage = "pointage par clic" if m["type"] == "sam" else "détection automatique"
             it = QListWidgetItem(f"{m['nom']} | {usage} | {etat}")
@@ -853,6 +867,23 @@ class DockBatiScan(QDockWidget):
                 it.setToolTip(m["description"])
             it.setData(256, m)
             self.liste_modeles.addItem(it)
+
+    def _verifier_abonnement(self):
+        try:
+            c = abonnement.compte()
+        except abonnement.ErreurAbonnement as e:
+            QMessageBox.warning(self, "BatiScan", f"Abonnement : {e}.")
+            return
+        fin = "/".join(reversed((c.get("expire_le") or "")[:10].split("-")))
+        quota = c.get("vignettes_par_mois")
+        lignes = [
+            f"Client : {c.get('client')}",
+            f"Formule : {c.get('formule')}",
+            f"Abonnement {'actif' if c.get('abonnement_valide') else 'inactif'}"
+            + (f" jusqu’au {fin}" if fin else ""),
+            f"Vignettes utilisées ce mois : {c.get('vignettes_ce_mois')}" + (f" sur {quota}" if quota else ""),
+        ]
+        QMessageBox.information(self, "BatiScan", "\n".join(lignes))
 
     def _retirer_perso(self):
         it = self.liste_modeles.currentItem()

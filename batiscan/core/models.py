@@ -7,7 +7,7 @@ import zipfile
 
 from qgis.core import QgsApplication, QgsSettings
 
-from . import prive
+from . import abonnement, prive
 
 HF = "https://huggingface.co/vietanhdev/segment-anything-onnx-models/resolve/main/"
 
@@ -82,6 +82,8 @@ def _yaml_simple(path):
 
 def chemins(modele):
     """Fichiers locaux d'un modèle, ou None s'il n'est pas installé."""
+    if modele.get("distant"):
+        return {"onnx": abonnement.chemin(modele)}
     if modele.get("integre"):
         p = os.path.join(DOSSIER_INTEGRES, modele["integre"])
         return {"onnx": p} if os.path.isfile(p) else None
@@ -192,5 +194,5 @@ def retirer_modele_perso(path):
 
 def tous(type_=None):
     # un modèle intégré absent du paquet n'est pas proposé (il ne se télécharge pas)
-    return [m for m in CATALOGUE + prive.catalogue() + modeles_perso() if (type_ is None or m["type"] == type_)
+    return [m for m in CATALOGUE + abonnement.CATALOGUE + prive.catalogue() + modeles_perso() if (type_ is None or m["type"] == type_)
             and not (m.get("integre") and not chemins(m))]

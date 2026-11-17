@@ -33,7 +33,8 @@ from qgis.core import (
 from qgis.PyQt.QtCore import QMetaType
 
 from . import formes
-from .segmenter import OnnxSegmenter
+from .abonnement import ErreurAbonnement
+from .abonnement import ouvrir as ouvrir_segmenteur
 from .tasks import (ImageIncomplete, _mesureur, _sans_enceintes, _TacheBase, a_verifier,
                     champs_emprises, completer, detecter_bloc, objet_brut)
 from .vectorize import regularize
@@ -254,6 +255,9 @@ class TacheMulti(_TacheBase):
     def run(self):
         try:
             return self._run()
+        except ErreurAbonnement as e:
+            self.erreur = f"Abonnement BatiScan : {e}."
+            return False
         except Exception:
             self.erreur = traceback.format_exc()
             return False
@@ -261,7 +265,7 @@ class TacheMulti(_TacheBase):
     # ------------------------------------------------------------------
     def _run(self):
         p = self.p
-        seg = OnnxSegmenter(self.chemin, p["gpu"])
+        seg = ouvrir_segmenteur(self.chemin, p["gpu"])
         det = Detections(self.source, seg, p, self.upm_ref)
         det.annule = self.isCanceled
         self.det = det

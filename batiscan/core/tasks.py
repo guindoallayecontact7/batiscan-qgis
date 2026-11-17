@@ -33,7 +33,8 @@ from qgis.PyQt.QtCore import QMetaType, pyqtSignal
 from . import formes
 from .point_prompt import Criteres, segmenter_point
 from .sam_onnx import SamOnnx
-from .segmenter import OnnxSegmenter
+from .abonnement import ErreurAbonnement
+from .abonnement import ouvrir as ouvrir_segmenteur
 from .vectorize import etiqueter, instances, mask_to_geometries, regularize
 
 FIABILITE = {"direct": "haute", "coins": "moyenne", "recherche": "faible", "interactif": "haute"}
@@ -193,6 +194,9 @@ class TachePoints(_TacheBase):
     def run(self):
         try:
             return self._run()
+        except ErreurAbonnement as e:
+            self.erreur = f"Abonnement BatiScan : {e}."
+            return False
         except Exception:
             self.erreur = traceback.format_exc()
             return False
@@ -296,13 +300,16 @@ class TacheAuto(_TacheBase):
     def run(self):
         try:
             return self._run()
+        except ErreurAbonnement as e:
+            self.erreur = f"Abonnement BatiScan : {e}."
+            return False
         except Exception:
             self.erreur = traceback.format_exc()
             return False
 
     def _run(self):
         p = self.p
-        seg = OnnxSegmenter(self.chemin, p["gpu"])
+        seg = ouvrir_segmenteur(self.chemin, p["gpu"])
         res = p["resolution"] or seg.resolution_m
         self.resolution = res
         seuil = p["seuil"] if p["seuil"] is not None else seg.threshold
@@ -474,6 +481,9 @@ class TacheJeuEntrainement(_TacheBase):
     def run(self):
         try:
             return self._run()
+        except ErreurAbonnement as e:
+            self.erreur = f"Abonnement BatiScan : {e}."
+            return False
         except Exception:
             self.erreur = traceback.format_exc()
             return False
