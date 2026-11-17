@@ -7,6 +7,7 @@ from qgis.core import (
     Qgis,
     QgsApplication,
     QgsCategorizedSymbolRenderer,
+    QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsFeature,
     QgsFeatureRequest,
@@ -42,20 +43,23 @@ from qgis.PyQt.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QStackedWidget,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from ..core import abonnement, models, prive, qc
+from ..core import zone as zones
 from ..core.image_source import SourceImage
 from ..core.localites import champ_nom, exporter_tableau, points_depuis_tableau
 from ..core.localites import ouvrir as ouvrir_localites
 from ..core.multi import MODE_LIMITES, MODE_RECENTRER, TacheMulti, champs_batiments, champs_centres, champs_zones
 from ..core.runtime import available_providers
 from ..core.sam_onnx import SamOnnx
-from ..core.tasks import TacheAuto, TacheJeuEntrainement, TachePoints, champs_emprises, couche_memoire
+from ..core.tasks import TacheAuto, TacheJeuEntrainement, TachePoints, _mesureur, champs_emprises, couche_memoire
 from .outil_clic import OutilClic
+from .outil_zone import OutilPoint, OutilPolygone, bande
 
 REGULARISATIONS = [("auto", "Auto (rectangle, cercle ou contour)"), ("rectangle", "Rectangle orienté"),
                    ("simplifie", "Contour simplifié"), ("brut", "Contour brut")]
@@ -377,6 +381,51 @@ class DockBatiScan(QDockWidget):
                                             self.iface.mapCanvas().mapSettings().destinationCrs())
         self.auto_emprise.setCurrentExtent(self.iface.mapCanvas().extent(),
                                            self.iface.mapCanvas().mapSettings().destinationCrs())
+        self.auto_type_zone = QComboBox()
+        self.auto_type_zone.addItem("Emprise (rectangle)", "rectangle")
+        self.auto_type_zone.addItem("Limites : couche de polygones", "couche")
+        self.auto_type_zone.addItem("Polygone dessiné sur la carte", "dessin")
+        self.auto_type_zone.addItem("Rayon autour d'un point", "rayon")
+        self.auto_type_zone.setToolTip("Les zones autres que le rectangle sont réservées aux modèles sur abonnement.")
+        self.auto_pages_zone = QStackedWidget()
+        self.auto_pages_zone.addWidget(self.auto_emprise)
+        page = QWidget()
+        pv = QVBoxLayout(page)
+        pv.setContentsMargins(0, 0, 0, 0)
+        self.auto_limites = _combo_couche(Qgis.LayerFilter.PolygonLayer)
+        self.auto_limites_sel = QCheckBox("Entités sélectionnées seulement")
+        pv.addWidget(self.auto_limites)
+        pv.addWidget(self.auto_limites_sel)
+        self.auto_pages_zone.addWidget(page)
+        page = QWidget()
+        pv = QVBoxLayout(page)
+        pv.setContentsMargins(0, 0, 0, 0)
+        b = QPushButton("Dessiner sur la carte")
+        b.setToolTip("Clic gauche : sommet ; clic droit ou double-clic : fermer ; Retour arrière : "
+                     "retirer le dernier sommet ; Échap : recommencer.")
+        b.clicked.connect(self._dessiner_zone)
+        self.auto_dessin_txt = QLabel("Aucun polygone dessiné.")
+        pv.addWidget(b)
+        pv.addWidget(self.auto_dessin_txt)
+        self.auto_pages_zone.addWidget(page)
+        page = QWidget()
+        pv = QVBoxLayout(page)
+        pv.setContentsMargins(0, 0, 0, 0)
+        b = QPushButton("Choisir le point sur la carte")
+        b.clicked.connect(self._choisir_point_zone)
+        self.auto_rayon = _spin(500, 10, 20000, 50, 0, "m")
+        self.auto_rayon.valueChanged.connect(self._montrer_zone)
+        self.auto_point_txt = QLabel("Aucun point choisi.")
+        pv.addWidget(b)
+        pv.addWidget(self.auto_rayon)
+        pv.addWidget(self.auto_point_txt)
+        self.auto_pages_zone.addWidget(page)
+        self.auto_type_zone.currentIndexChanged.connect(self.auto_pages_zone.setCurrentIndex)
+        self.auto_type_zone.currentIndexChanged.connect(self._montrer_zone)
+        self._zone_dessin = None  # (géométrie, SCR de la carte)
+        self._zone_point = None   # (point, SCR de la carte)
+        self._bande_zone = None
+        self._outil_avant_zone = None
         self.auto_res = _spin(0, 0, 5, 0.05, 2, "m/px")
         self.auto_res.setSpecialValueText("celle du modèle")
         self.auto_seuil = _spin(0, 0, 1, 0.05, 2)
@@ -390,7 +439,8 @@ class DockBatiScan(QDockWidget):
         btn.clicked.connect(self._lancer_auto)
         f.addRow("Image", self.auto_raster)
         f.addRow("Modèle", self.auto_modele)
-        f.addRow("Emprise", self.auto_emprise)
+        f.addRow("Zone", self.auto_type_zone)
+        f.addRow("", self.auto_pages_zone)
         f.addRow("Résolution", self.auto_res)
         f.addRow("Seuil de probabilité", self.auto_seuil)
         f.addRow("Surface minimale", self.auto_amin)
@@ -407,24 +457,119 @@ class DockBatiScan(QDockWidget):
         if not ch:
             return
         source = SourceImage(raster)
-        ext = self.auto_emprise.outputExtent()
-        tr = QgsCoordinateTransform(self.auto_emprise.outputCrs(), source.crs, QgsProject.instance())
-        ext = tr.transformBoundingBox(ext)
+        mode = self.auto_type_zone.currentData()
+        zone = None
+        if mode == "rectangle":
+            ext = self.auto_emprise.outputExtent()
+            tr = QgsCoordinateTransform(self.auto_emprise.outputCrs(), source.crs, QgsProject.instance())
+            ext = tr.transformBoundingBox(ext)
+        else:
+            if not self.auto_modele.currentData().get("distant"):
+                QMessageBox.information(
+                    self, "BatiScan", "Les limites en polygones, le polygone dessiné et le rayon autour d'un point "
+                    "sont réservés aux modèles sur abonnement (« Monde v18 (abonnement) »). "
+                    "Avec ce modèle, utilisez l'emprise rectangulaire.")
+                return
+            try:
+                zone = self._zone_auto(source)
+            except zones.ZoneVide as e:
+                self._msg(f"Zone : {e}.", Qgis.MessageLevel.Warning)
+                return
+            ext = zone.boundingBox()
         crs_sortie = QgsProject.instance().crs()
         if crs_sortie.isGeographic() or not crs_sortie.isValid():
             crs_sortie = source.crs
         params = {"resolution": self.auto_res.value() or None, "seuil": self.auto_seuil.value() or None,
                   "aire_min": self.auto_amin.value(), "regularisation": self.auto_reg.currentData(),
                   "gpu": self._gpu()}
-        largeur_km = ext.width() / source.units_per_meter(ext.center()) / 1000
-        hauteur_km = ext.height() / source.units_per_meter(ext.center()) / 1000
-        if largeur_km * hauteur_km > 25:
-            rep = QMessageBox.question(self, "BatiScan", f"L'emprise couvre {largeur_km * hauteur_km:.0f} km². "
+        upm = source.units_per_meter(ext.center())
+        km2 = (zone.area() if zone is not None else ext.width() * ext.height()) / (upm * upm) / 1e6
+        if km2 > 25:
+            rep = QMessageBox.question(self, "BatiScan", f"La zone couvre {km2:.0f} km². "
                                        "Le traitement peut être long. Continuer ?")
             if rep != QMessageBox.StandardButton.Yes:
                 return
-        tache = TacheAuto(source, ext, crs_sortie, ch["onnx"], params)
+        tache = TacheAuto(source, ext, crs_sortie, ch["onnx"], params, zone)
         self._lancer(tache, self._fin_auto)
+
+    def _zone_auto(self, source):
+        """Zone choisie dans l'onglet, dans le SCR de l'image."""
+        mode = self.auto_type_zone.currentData()
+        if mode == "couche":
+            couche = self.auto_limites.currentLayer()
+            if couche is None:
+                raise zones.ZoneVide("choisissez une couche de polygones")
+            return zones.depuis_couche(couche, source.crs, self.auto_limites_sel.isChecked())
+        if mode == "dessin":
+            if self._zone_dessin is None:
+                raise zones.ZoneVide("dessinez d'abord le polygone sur la carte")
+            return zones.depuis_dessin(*self._zone_dessin, source.crs)
+        if self._zone_point is None:
+            raise zones.ZoneVide("choisissez d'abord le point sur la carte")
+        return zones.cercle(*self._zone_point, self.auto_rayon.value(), source)
+
+    def _outil_zone(self, outil):
+        canvas = self.iface.mapCanvas()
+        if self._outil_avant_zone is None:
+            self._outil_avant_zone = canvas.mapTool()
+        self._outil_zone_actif = outil  # garder une référence Python
+        canvas.setMapTool(outil)
+
+    def _rendre_outil(self):
+        canvas = self.iface.mapCanvas()
+        avant, self._outil_avant_zone = self._outil_avant_zone, None
+        if avant is not None and not sip.isdeleted(avant):
+            canvas.setMapTool(avant)
+        else:
+            canvas.unsetMapTool(canvas.mapTool())
+
+    def _dessiner_zone(self):
+        crs = self.iface.mapCanvas().mapSettings().destinationCrs()
+
+        def fini(geom):
+            self._zone_dessin = (geom, crs)
+            self._rendre_outil()
+            self._montrer_zone()
+
+        self._outil_zone(OutilPolygone(self.iface.mapCanvas(), fini))
+        self._msg("Dessinez la zone : clic gauche pour chaque sommet, clic droit pour fermer.", duree=8)
+
+    def _choisir_point_zone(self):
+        crs = self.iface.mapCanvas().mapSettings().destinationCrs()
+
+        def fini(pt):
+            self._zone_point = (pt, crs)
+            self._rendre_outil()
+            self._montrer_zone()
+
+        self._outil_zone(OutilPoint(self.iface.mapCanvas(), fini))
+        self._msg("Cliquez sur le centre de la zone.", duree=5)
+
+    def _montrer_zone(self, *_):
+        """Affiche le polygone dessiné ou le cercle sur la carte, avec sa surface."""
+        canvas = self.iface.mapCanvas()
+        if self._bande_zone is None:
+            self._bande_zone = bande(canvas, QgsWkbTypes.GeometryType.PolygonGeometry)
+        self._bande_zone.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
+        mode = self.auto_type_zone.currentData()
+        crs_carte = canvas.mapSettings().destinationCrs()
+        geom = None
+        if mode == "dessin" and self._zone_dessin is not None:
+            geom = QgsGeometry(self._zone_dessin[0])
+            geom.transform(QgsCoordinateTransform(self._zone_dessin[1], crs_carte, QgsProject.instance()))
+            km2 = _mesureur(crs_carte).measureArea(geom) / 1e6
+            self.auto_dessin_txt.setText(f"Polygone dessiné : {km2:.2f} km².")
+        elif mode == "rayon" and self._zone_point is not None:
+            r = self.auto_rayon.value()
+            pt, crs_pt = self._zone_point
+            # cercle construit en UTM local pour avoir un vrai rayon en mètres, puis ramené sur la carte
+            utm = QgsCoordinateReferenceSystem(zones.epsg_utm(pt, crs_pt))
+            c = QgsCoordinateTransform(crs_pt, utm, QgsProject.instance()).transform(pt)
+            geom = QgsGeometry.fromPointXY(c).buffer(r, 72)
+            geom.transform(QgsCoordinateTransform(utm, crs_carte, QgsProject.instance()))
+            self.auto_point_txt.setText(f"Cercle de {r:.0f} m : {3.14159265 * r * r / 1e6:.2f} km².")
+        if geom is not None:
+            self._bande_zone.setToGeometry(geom, None)
 
     def _fin_auto(self, tache):
         if not self._fin_tache(tache):

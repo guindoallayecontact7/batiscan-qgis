@@ -30,7 +30,7 @@ from qgis.core import (
 )
 from qgis.PyQt.QtCore import QMetaType, pyqtSignal
 
-from . import formes
+from . import formes, zone as zones
 from .point_prompt import Criteres, segmenter_point
 from .sam_onnx import SamOnnx
 from .abonnement import ErreurAbonnement
@@ -286,16 +286,25 @@ class TacheAuto(_TacheBase):
 
     BLOC = 2048
 
-    def __init__(self, source, emprise, crs_sortie, chemin_onnx, params):
+    def __init__(self, source, emprise, crs_sortie, chemin_onnx, params, zone=None):
         super().__init__("BatiScan : détection automatique")
         self.source = source
         self.emprise = QgsRectangle(emprise)  # SCR du raster
+        # zone non rectangulaire (SCR du raster) : masque de lecture élargi et filtre final exact
+        self.zone = zone
         self.crs_sortie = crs_sortie
         self.tr = QgsCoordinateTransform(source.crs, crs_sortie, QgsProject.instance().transformContext())
         self.chemin = chemin_onnx
         self.p = params
         self.upm = source.units_per_meter(self.emprise.center())
         self.resolution = None
+        self.zone_lecture = zones.elargir(zone, self.upm) if zone is not None else None
+        if zone is not None:
+            # lecture limitée à la partie de l'image qui touche la zone : la marge ajoutée autour
+            # de la zone ne doit pas étendre la grille de vignettes au-delà de l'image
+            self.emprise = self.zone_lecture.boundingBox()
+            if source.extent.intersects(self.emprise):
+                self.emprise = self.emprise.intersect(source.extent)
 
     def run(self):
         try:
@@ -314,10 +323,18 @@ class TacheAuto(_TacheBase):
         self.resolution = res
         seuil = p["seuil"] if p["seuil"] is not None else seg.threshold
         step = res * self.upm
+        if self.zone is not None and self.source.extent.contains(self.emprise):
+            # coin de l'emprise calé sur la grille de vignettes de l'image entière : à l'intérieur
+            # de la zone, le résultat est celui d'un calcul sur toute l'image
+            pas_m = (seg.tile - 2 * int(seg.tile * seg.overlap / 2)) * step
+            ox, oy, e = self.source.extent.xMinimum(), self.source.extent.yMaximum(), self.emprise
+            self.emprise = QgsRectangle(ox + math.floor((e.xMinimum() - ox) / pas_m) * pas_m, e.yMinimum(),
+                                        e.xMaximum(), oy - math.floor((oy - e.yMaximum()) / pas_m) * pas_m)
         W = max(1, math.ceil(self.emprise.width() / step))
         H = max(1, math.ceil(self.emprise.height() / step))
         marge = seg.tile // 2
         amin = p["aire_min"] / (res * res)
+        filtre = zones.Filtre(self.zone) if self.zone is not None else None
         batiment = p["regularisation"] == "batiment"
         da = _mesureur(self.crs_sortie)
         aujourdhui = date.today().isoformat()
@@ -337,7 +354,9 @@ class TacheAuto(_TacheBase):
                 return marge <= c < marge + bw and marge <= r < marge + bh  # sinon : bloc voisin
 
             for geom, proba in detecter_bloc(seg, self.source, x0, y0, w, h, step, seuil, amin,
-                                             garde, prog, self.isCanceled):
+                                             garde, prog, self.isCanceled, self.zone_lecture):
+                if filtre is not None and not filtre.garde(geom):
+                    continue
                 if batiment:
                     # les formes se construisent à la fin, dans le SCR de l'image
                     feats.append(objet_brut(geom, proba))
@@ -348,6 +367,8 @@ class TacheAuto(_TacheBase):
         if batiment:
             items = [(f.geometry(), f["score"]) for f in feats]
             objets = formes.construire(items, self.upm)
+            if filtre is not None:  # la forme redressée doit rester dans la zone
+                objets = [o for o in objets if filtre.garde(o[0])]
             ecarts = formes.contrastes(self.source, [o[0] for o in objets], self.upm)
             feats = [self._emprise(g, forme, s, da, aujourdhui, e is not None and e < formes.SEUIL_CONTRASTE)
                      for (g, forme, s), e in zip(objets, ecarts)]
@@ -406,17 +427,24 @@ def lire_complet(source, rect, w, h, annule=None):
     return img
 
 
-def detecter_bloc(seg, source, x0, y0, w, h, step, seuil, amin_px, garde=None, progress=None, annule=None):
+def detecter_bloc(seg, source, x0, y0, w, h, step, seuil, amin_px, garde=None, progress=None, annule=None,
+                  zone=None):
     """Détections brutes d'une fenêtre de w × h pixels de coin haut-gauche (x0, y0).
 
     Renvoie [(géométrie dans le SCR de l'image, probabilité moyenne)]. `garde(colonne,
     ligne)` reçoit le centre de chaque objet en pixels et dit s'il faut le garder.
-    Une fenêtre vide (hors de l'image) ne passe pas par le modèle.
+    Une fenêtre vide (hors de l'image) ne passe pas par le modèle. `zone` (SCR de l'image) :
+    les vignettes qui n'en contiennent aucun pixel ne passent pas par le modèle.
     """
     img = lire_complet(source, QgsRectangle(x0, y0 - h * step, x0 + w * step, y0), w, h, annule)
     if img.max() == 0:
         return []
-    prob, interieur = seg.probabilites_image(img, progress, annule)
+    # hors zone : l'image reste entière (contexte du modèle), seules les vignettes sans pixel
+    # de la zone sont sautées
+    utile = zones.masque(zone, x0, y0, w, h, step) if zone is not None else None
+    if utile is not None and not utile.any():
+        return []
+    prob, interieur = seg.probabilites_image(img, progress, annule, utile)
     lab = etiqueter(prob, interieur, seuil)
     sortie = []
     for _k, rr, cc in instances(lab):

@@ -79,12 +79,13 @@ class OnnxSegmenter:
             return np.stack([y[self.classe] + y[self.contour], y[self.classe]])
         return y[min(self.classe, y.shape[0] - 1)][None]
 
-    def probabilites_image(self, rgb, progress=None, annule=None):
+    def probabilites_image(self, rgb, progress=None, annule=None, utile=None):
         """Cartes de probabilité pour une image de taille quelconque.
 
         Renvoie (bâtiment, intérieur) ; intérieur vaut None sans classe contour.
         Tuilage avec recouvrement ; seule la partie centrale de chaque tuile
-        est conservée pour éviter les effets de bord.
+        est conservée pour éviter les effets de bord. Une tuile dont la partie
+        gardée est vide (hors image) ou hors du masque `utile` (h, w) n'est pas calculée.
         """
         h, w = rgb.shape[:2]
         t = self.tile
@@ -101,8 +102,13 @@ class OnnxSegmenter:
                 if annule and annule():
                     break
                 r0, c0 = r + t - marge, c + t - marge
-                p = self.probabilites(pad[r0:r0 + t, c0:c0 + t])
                 hh, ww = min(pas, h - r), min(pas, w - c)
+                vignette = pad[r0:r0 + t, c0:c0 + t]
+                vide = not vignette[marge:marge + hh, marge:marge + ww].any()
+                if vide or (utile is not None and not utile[r:r + hh, c:c + ww].any()):
+                    n += 1  # rien à calculer : la tuile reste à zéro
+                    continue
+                p = self.probabilites(vignette)
                 out[:, r:r + hh, c:c + ww] = p[:, marge:marge + hh, marge:marge + ww]
                 n += 1
                 if progress:
