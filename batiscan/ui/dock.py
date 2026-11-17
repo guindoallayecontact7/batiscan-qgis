@@ -60,7 +60,7 @@ from ..core.runtime import available_providers
 from ..core.sam_onnx import SamOnnx
 from ..core.tasks import TacheAuto, TacheJeuEntrainement, TachePoints, _mesureur, champs_emprises, couche_memoire
 from .outil_clic import OutilClic
-from .compte import BandeauCompte, ouvrir_pro
+from .compte import BandeauCompte, date_heure_fr, ouvrir_pro
 from .outil_zone import OutilLimiteQgis, OutilPoint, OutilPolygone, bande
 
 REGULARISATIONS = [("auto", "Auto (rectangle, cercle ou contour)"), ("rectangle", "Rectangle orienté"),
@@ -558,7 +558,7 @@ class DockBatiScan(QDockWidget):
         self._lancer(tache, self._fin_auto)
 
     def _credit_suffisant(self, tache):
-        """Modèle en ligne : compare le coût estimé de la zone au crédit restant du mois."""
+        """Modèle en ligne : compare le coût estimé de la zone au crédit restant (mois gratuit ou pass Pro)."""
         try:
             c = abonnement.compte()
         except abonnement.ErreurAbonnement as e:
@@ -587,16 +587,18 @@ class DockBatiScan(QDockWidget):
         besoin = tache.vignettes_prevues(abonnement.TUILE, abonnement.RECOUVREMENT,
                                          tache.p["resolution"] or abonnement.RESOLUTION_M)
         if besoin <= reste:
-            self._msg(f"Zone : environ {besoin} vignettes sur les {reste} qui restent ce mois.", duree=6)
+            self._msg(f"Zone : environ {besoin} vignettes sur les {reste} qui vous restent.", duree=6)
             return True
         q = QMessageBox(self)
         q.setWindowTitle("BatiScan")
         q.setIcon(QMessageBox.Icon.Warning)
-        renouv = "/".join(reversed((c.get("renouvellement") or "")[:10].split("-")))
-        q.setText(f"Cette zone demande environ {besoin} vignettes ; il en reste {reste} ce mois "
-                  f"(renouvellement le {renouv}).")
-        q.setInformativeText("Réduisez la zone, ou passez à l'offre Pro pour un crédit plus grand.")
-        pro = q.addButton("Passer à Pro", QMessageBox.ButtonRole.AcceptRole) if c.get("gratuit") else None
+        if c.get("gratuit"):
+            quand = f"renouvellement le {'/'.join(reversed((c.get('renouvellement') or '')[:10].split('-')))}"
+        else:
+            quand = f"pass valable jusqu’au {date_heure_fr(c.get('expire_le'))}"
+        q.setText(f"Cette zone demande environ {besoin} vignettes ; il vous en reste {reste} ({quand}).")
+        q.setInformativeText("Réduisez la zone, ou prenez un pass Pro (jour, semaine ou mois).")
+        pro = q.addButton("Passer à Pro", QMessageBox.ButtonRole.AcceptRole)
         q.addButton(QMessageBox.StandardButton.Cancel)
         q.exec()
         if pro is not None and q.clickedButton() is pro:

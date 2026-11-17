@@ -5,9 +5,10 @@ courriel, la colle, et voit en permanence son crédit de vignettes du mois. Le b
 ouvre la page de paiement dans le navigateur.
 """
 
-from qgis.PyQt.QtCore import QUrl, pyqtSignal
+from qgis.PyQt.QtCore import Qt, QUrl, pyqtSignal
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import (
+    QApplication,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -29,6 +30,15 @@ def date_fr(iso):
     return "/".join(reversed((iso or "")[:10].split("-"))) if iso else ""
 
 
+def date_heure_fr(iso):
+    """Date et heure locales d'une date ISO du serveur (les passes courts se comptent en heures)."""
+    import datetime as dt
+    try:
+        return dt.datetime.fromisoformat(iso).astimezone().strftime("%d/%m/%Y à %H:%M")
+    except (TypeError, ValueError):
+        return date_fr(iso)
+
+
 def resume(c):
     """Une ligne : offre et crédit restant."""
     if c is None:
@@ -38,15 +48,94 @@ def resume(c):
     credit = f"{reste} / {total} vignettes" if total else "vignettes illimitées"
     if c.get("gratuit"):
         return f"{nom} · {credit} · renouvelé le {date_fr(c.get('renouvellement'))}"
-    return f"{nom} · {credit} · jusqu’au {date_fr(c.get('expire_le'))}"
+    return f"{nom} · {credit} · jusqu’au {date_heure_fr(c.get('expire_le'))}"
 
 
 def ouvrir_pro(parent, c):
-    lien = (c or {}).get("lien_pro")
-    if lien:
-        QDesktopServices.openUrl(QUrl(lien))
+    c = c or {}
+    if c.get("lien_pro"):
+        QDesktopServices.openUrl(QUrl(c["lien_pro"]))
+    elif c.get("paiement_manuel"):
+        DialoguePaiement(c, parent).exec()
+    elif not c:
+        QMessageBox.information(parent, "BatiScan", "Activez d'abord BatiScan (bouton Compte) : la page Pro "
+                                                    "s'affiche ensuite avec les moyens de paiement.")
     else:
-        QMessageBox.information(parent, "BatiScan", "Le paiement en ligne de l'offre Pro n'est pas encore ouvert.")
+        QMessageBox.information(parent, "BatiScan", "Le paiement de l'offre Pro n'est pas encore ouvert.")
+
+
+def milliers(n):
+    return f"{int(n):,}".replace(",", " ")
+
+
+def decimal_fr(x, n=1):
+    return f"{x:.{n}f}".replace(".", ",")
+
+
+def devise(code):
+    return {"XOF": "FCFA", "XAF": "FCFA"}.get(code or "", code or "")
+
+
+class DialoguePaiement(QDialog):
+    """Passer à Pro par mobile money : passes à l'heure, au jour, à la semaine ou au mois,
+    prix proportionnels au mois, numéro et référence à mettre en motif."""
+
+    def __init__(self, c, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("BatiScan – passer à Pro")
+        self.setMinimumWidth(360)
+        p = c.get("paiement_manuel") or {}
+        offres = c.get("offres") or []
+        v = QVBoxLayout(self)
+        titre = QLabel("<b>Offre Pro</b> : Monde v18 et Sahel 1 Pro, au choix pour un jour, "
+                       "une semaine ou un mois. Le pass démarre dès la vérification du paiement.")
+        titre.setWordWrap(True)
+        v.addWidget(titre)
+        lignes = []
+        for o in offres:
+            prix = f"{milliers(o.get('prix') or 0)} {devise(o.get('devise'))}"
+            lignes.append(f"<tr><td><b>{o.get('nom')}</b></td><td align='right'>{prix}</td>"
+                          f"<td>{milliers(o.get('vignettes') or 0)} vignettes ≈ {decimal_fr(o.get('km2') or 0)} km²</td>"
+                          f"<td>motif <b>{o.get('reference')}</b></td></tr>")
+        tableau = QLabel("<table cellspacing='6'>" + "".join(lignes) + "</table>")
+        tableau.setTextInteractionFlags(tableau.textInteractionFlags() | Qt.TextInteractionFlag.TextSelectableByMouse)
+        v.addWidget(tableau)
+        if offres and offres[-1].get("prix_vignette"):
+            o = offres[-1]
+            unite = o["prix_vignette"]
+            par_km2 = unite * (o["vignettes"] / o["km2"]) if o.get("km2") else None
+            equiv = QLabel(f"Équivalence : 1 vignette ≈ {decimal_fr(unite)} {devise(o.get('devise'))}"
+                           + (f" ; 1 km² ≈ {milliers(round(o['vignettes'] / o['km2']))} vignettes ≈ "
+                              f"{milliers(round(par_km2, -1))} {devise(o.get('devise'))}" if par_km2 else "")
+                           + ". Le prix d'un pass court est proportionnel à celui du mois.")
+            equiv.setWordWrap(True)
+            v.addWidget(equiv)
+        for m in p.get("moyens", []):
+            g = QGroupBox(m.get("nom", "Paiement"))
+            f = QFormLayout(g)
+            num = QLineEdit(m.get("numero", ""))
+            num.setReadOnly(True)
+            copier = QToolButton()
+            copier.setText("Copier")
+            copier.clicked.connect(lambda _=False, t=m.get("numero", ""): QApplication.clipboard().setText(t))
+            ligne = QWidget()
+            h = QHBoxLayout(ligne)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(num, 1)
+            h.addWidget(copier)
+            f.addRow("Numéro", ligne)
+            v.addWidget(g)
+        etapes = QLabel(
+            "1. Envoyez le prix du pass choisi au numéro ci-dessus.<br>"
+            "2. Indiquez son motif (par exemple " + (offres[0]["reference"] if offres else "") + ") dans le transfert.<br>"
+            "3. Gardez le numéro de transaction reçu par SMS."
+            + (f"<br><br>{p['delai']}" if p.get("delai") else "")
+            + (f"<br>Contact : {p['contact']}" if p.get("contact") else ""))
+        etapes.setWordWrap(True)
+        v.addWidget(etapes)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
 
 
 class BandeauCompte(QWidget):
@@ -170,9 +259,7 @@ class DialogueCompte(QDialog):
             pro = c.get("pro") or {}
             texte = f"<b>{resume(c)}</b><br>Compte : {c.get('client')}"
             if c.get("gratuit") and pro.get("prix_mensuel"):
-                def milliers(n):
-                    return f"{int(n):,}".replace(",", " ")
-                texte += (f"<br>Pro : {milliers(pro['prix_mensuel'])} {pro.get('devise', '')} par mois, "
+                texte += (f"<br>Pro : {milliers(pro['prix_mensuel'])} {devise(pro.get('devise'))} par mois, "
                           f"{milliers(pro.get('vignettes_par_mois') or 0)} vignettes")
             self.etat.setText(texte)
         self.b_sortir.setEnabled(bool(abonnement.cle_enregistree()))
