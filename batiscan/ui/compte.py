@@ -121,7 +121,7 @@ class DialoguePaiement(QDialog):
         self._minuterie = QTimer(self)
         self._minuterie.timeout.connect(self._suivre)
         if c.get("paiement_en_ligne"):
-            g = QGroupBox("Payer en ligne : Orange Money, Moov Money ou carte bancaire")
+            g = QGroupBox("Payer en ligne : " + (c.get("paiement_en_ligne_libelle") or "mobile money ou carte bancaire"))
             gv = QVBoxLayout(g)
             for o in offres:
                 b = QPushButton(f"Payer {o.get('nom')} : {milliers(o.get('prix') or 0)} {devise(o.get('devise'))}")
