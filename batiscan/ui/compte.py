@@ -5,7 +5,7 @@ courriel, la colle, et voit en permanence son crédit de vignettes du mois. Le b
 ouvre la page de paiement dans le navigateur.
 """
 
-from qgis.PyQt.QtCore import Qt, QUrl, pyqtSignal
+from qgis.PyQt.QtCore import Qt, QTimer, QUrl, pyqtSignal
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import (
     QApplication,
@@ -55,7 +55,7 @@ def ouvrir_pro(parent, c):
     c = c or {}
     if c.get("lien_pro"):
         QDesktopServices.openUrl(QUrl(c["lien_pro"]))
-    elif c.get("paiement_manuel"):
+    elif c.get("paiement_en_ligne") or c.get("paiement_manuel"):
         DialoguePaiement(c, parent).exec()
     elif not c:
         QMessageBox.information(parent, "BatiScan", "Activez d'abord BatiScan (bouton Compte) : la page Pro "
@@ -77,8 +77,14 @@ def devise(code):
 
 
 class DialoguePaiement(QDialog):
-    """Passer à Pro par mobile money : passes à l'heure, au jour, à la semaine ou au mois,
-    prix proportionnels au mois, numéro et référence à mettre en motif."""
+    """Passer à Pro : passes au jour, à la semaine ou au mois, prix proportionnels au mois.
+
+    Paiement en ligne (Orange Money, Moov Money, carte par CinetPay) : le bouton « Payer » ouvre la
+    page de paiement et la fenêtre suit le paiement ; le pass s'active seul dès que le serveur l'a
+    vérifié auprès de CinetPay. En secours : transfert sur le numéro du vendeur, activé à la main."""
+
+    SUIVI_MS = 5000
+    SUIVI_MAX = 360  # 30 minutes
 
     def __init__(self, c, parent=None):
         super().__init__(parent)
@@ -110,6 +116,23 @@ class DialoguePaiement(QDialog):
                            + ". Le prix d'un pass court est proportionnel à celui du mois.")
             equiv.setWordWrap(True)
             v.addWidget(equiv)
+        self.active = False
+        self._transaction, self._tours = None, 0
+        self._minuterie = QTimer(self)
+        self._minuterie.timeout.connect(self._suivre)
+        if c.get("paiement_en_ligne"):
+            g = QGroupBox("Payer en ligne : Orange Money, Moov Money ou carte bancaire")
+            gv = QVBoxLayout(g)
+            for o in offres:
+                b = QPushButton(f"Payer {o.get('nom')} : {milliers(o.get('prix') or 0)} {devise(o.get('devise'))}")
+                b.clicked.connect(lambda _=False, code=o["formule"]: self._payer(code))
+                gv.addWidget(b)
+            self.etat_paiement = QLabel("Le pass s'active tout seul dès que le paiement est confirmé.")
+            self.etat_paiement.setWordWrap(True)
+            gv.addWidget(self.etat_paiement)
+            v.addWidget(g)
+        if p.get("moyens"):
+            v.addWidget(QLabel("<b>Ou par transfert</b> (activation après vérification à la main) :"))
         for m in p.get("moyens", []):
             g = QGroupBox(m.get("nom", "Paiement"))
             f = QFormLayout(g)
@@ -125,7 +148,7 @@ class DialoguePaiement(QDialog):
             h.addWidget(copier)
             f.addRow("Numéro", ligne)
             v.addWidget(g)
-        etapes = QLabel(
+        etapes = QLabel("" if not p.get("moyens") else
             "1. Envoyez le prix du pass choisi au numéro ci-dessus.<br>"
             "2. Indiquez son motif (par exemple " + (offres[0]["reference"] if offres else "") + ") dans le transfert.<br>"
             "3. Gardez le numéro de transaction reçu par SMS."
@@ -136,6 +159,42 @@ class DialoguePaiement(QDialog):
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+
+    def _payer(self, formule):
+        try:
+            r = abonnement.initier_paiement(formule)
+        except abonnement.ErreurAbonnement as e:
+            QMessageBox.warning(self, "BatiScan", f"Paiement impossible : {e}.")
+            return
+        self._transaction, self._tours = r["transaction"], 0
+        QDesktopServices.openUrl(QUrl(r["url"]))
+        self.etat_paiement.setText(f"Page de paiement ouverte dans le navigateur ({milliers(r['montant'])} "
+                                   f"{devise(r['devise'])}). En attente de la confirmation…")
+        self._minuterie.start(self.SUIVI_MS)
+
+    def _suivre(self):
+        self._tours += 1
+        try:
+            e = abonnement.etat_paiement(self._transaction)
+        except abonnement.ErreurAbonnement:
+            e = {"statut": "en_attente"}
+        statut = e.get("statut")
+        if statut == "payee":
+            self._minuterie.stop()
+            self.active = True
+            self.etat_paiement.setText("<b>Paiement confirmé : " + resume(e.get("compte")) + "</b>")
+            QMessageBox.information(self, "BatiScan", "Paiement confirmé, votre pass Pro est actif.")
+        elif statut in ("refusee", "anomalie"):
+            self._minuterie.stop()
+            self.etat_paiement.setText("Le paiement n'a pas abouti. Rien n'a été activé ; vous pouvez réessayer.")
+        elif self._tours >= self.SUIVI_MAX:
+            self._minuterie.stop()
+            self.etat_paiement.setText("Toujours en attente. Si vous avez payé, le pass s'activera dès la "
+                                       "confirmation : rouvrez le compte plus tard.")
+
+    def done(self, r):
+        self._minuterie.stop()
+        super().done(r)
 
 
 class BandeauCompte(QWidget):
@@ -153,7 +212,7 @@ class BandeauCompte(QWidget):
         self.pro = QToolButton()
         self.pro.setText("Pro")
         self.pro.setToolTip("Passer à l'offre Pro")
-        self.pro.clicked.connect(lambda: ouvrir_pro(self, self.etat))
+        self.pro.clicked.connect(self._pro)
         b = QToolButton()
         b.setText("Compte…")
         b.clicked.connect(self.ouvrir_compte)
@@ -175,6 +234,10 @@ class BandeauCompte(QWidget):
         self.texte.setText(resume(self.etat))
         self.texte.setToolTip(resume(self.etat))
         self.pro.setVisible(self.etat is None or bool(self.etat.get("gratuit")))
+
+    def _pro(self):
+        ouvrir_pro(self, self.etat)
+        self.rafraichir()  # un pass payé en ligne s'affiche tout de suite
 
     def ouvrir_compte(self):
         DialogueCompte(self).exec()

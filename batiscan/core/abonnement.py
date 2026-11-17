@@ -176,6 +176,18 @@ def activer(cle):
     return c
 
 
+def initier_paiement(formule, quantite=1):
+    """Paiement en ligne d'un pass : le serveur renvoie l'adresse de la page de paiement CinetPay."""
+    corps = json.dumps({"formule": formule, "quantite": quantite}).encode("utf-8")
+    return json.loads(bytes(_appel("/v1/paiement/initier", corps, type_corps="application/json",
+                                   delai_ms=45000).content()))
+
+
+def etat_paiement(transaction):
+    """État d'un paiement en ligne (le serveur le revérifie auprès de CinetPay)."""
+    return json.loads(bytes(_appel(f"/v1/paiement/{transaction}", delai_ms=45000).content()))
+
+
 def demander_cle(courriel):
     """Inscription à l'offre gratuite : le serveur envoie la clé par courriel.
 
