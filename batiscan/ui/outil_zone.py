@@ -76,3 +76,57 @@ class OutilPoint(QgsMapTool):
     def canvasReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
             self.fini(QgsPointXY(self.toMapCoordinates(e.pos())))
+
+
+class OutilCrayon(QgsMapTool):
+    """Dessin à main levée : clic gauche maintenu pour tracer, relâcher pour fermer ; Échap annule."""
+
+    PAS_PX = 4  # un sommet tous les 4 pixels d'écran environ
+
+    def __init__(self, canvas, fini):
+        super().__init__(canvas)
+        self.fini = fini  # fini(QgsGeometry dans le SCR de la carte)
+        self.points = []
+        self.dernier = None
+        self.trace = bande(canvas, QgsWkbTypes.GeometryType.PolygonGeometry)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def canvasPressEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
+        self.points = [QgsPointXY(self.toMapCoordinates(e.pos()))]
+        self.dernier = e.pos()
+        self.trace.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
+        self.trace.addPoint(self.points[0], True)
+
+    def canvasMoveEvent(self, e):
+        if self.dernier is None:
+            return
+        if (e.pos() - self.dernier).manhattanLength() < self.PAS_PX:
+            return
+        self.dernier = e.pos()
+        p = QgsPointXY(self.toMapCoordinates(e.pos()))
+        self.points.append(p)
+        self.trace.addPoint(p, True)
+
+    def canvasReleaseEvent(self, e):
+        if self.dernier is None or e.button() != Qt.MouseButton.LeftButton:
+            return
+        pts, self.points, self.dernier = self.points, [], None
+        self.trace.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
+        if len(pts) < 3:
+            return
+        g = QgsGeometry.fromPolygonXY([pts + [pts[0]]])
+        # tracé à la main : on lisse les petits tremblements et on répare un contour qui se recoupe
+        g = g.simplify(self.canvas().mapUnitsPerPixel() * 1.5).makeValid()
+        if not g.isEmpty() and g.area() > 0:
+            self.fini(g)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Escape:
+            self.points, self.dernier = [], None
+            self.trace.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
+
+    def deactivate(self):
+        self.trace.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
+        super().deactivate()

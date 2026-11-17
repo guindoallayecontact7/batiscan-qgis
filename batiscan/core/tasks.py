@@ -316,23 +316,56 @@ class TacheAuto(_TacheBase):
             self.erreur = traceback.format_exc()
             return False
 
+    def _grille(self, tuile, recouvrement, res):
+        """Pas en unités de l'image, taille W × H en pixels, marge des blocs et emprise de lecture."""
+        step = res * self.upm
+        emprise = QgsRectangle(self.emprise)
+        if self.zone is not None and self.source.extent.contains(emprise):
+            # coin de l'emprise calé sur la grille de vignettes de l'image entière : à l'intérieur
+            # de la zone, le résultat est celui d'un calcul sur toute l'image
+            pas_m = (tuile - 2 * int(tuile * recouvrement / 2)) * step
+            ox, oy, e = self.source.extent.xMinimum(), self.source.extent.yMaximum(), emprise
+            emprise = QgsRectangle(ox + math.floor((e.xMinimum() - ox) / pas_m) * pas_m, e.yMinimum(),
+                                   e.xMaximum(), oy - math.floor((oy - e.yMaximum()) / pas_m) * pas_m)
+        W = max(1, math.ceil(emprise.width() / step))
+        H = max(1, math.ceil(emprise.height() / step))
+        return step, W, H, tuile // 2, emprise
+
+    def vignettes_prevues(self, tuile, recouvrement, res):
+        """Nombre de vignettes que le calcul enverra au modèle, sans lire l'image.
+
+        Même découpage que _run et OnnxSegmenter.probabilites_image : sert à annoncer le coût
+        d'une zone avant de lancer un modèle en ligne."""
+        step, W, H, marge, emprise = self._grille(tuile, recouvrement, res)
+        mt = int(tuile * recouvrement / 2)
+        pas = max(tuile - 2 * mt, 1)
+        # bord de l'image rentré d'un demi-pixel : le masque compte le pixel de bord, l'image lue non
+        image = QgsGeometry.fromRect(self.source.extent).buffer(-0.6 * step, 1)
+        n = 0
+        for by in range(0, H, self.BLOC):
+            for bx in range(0, W, self.BLOC):
+                bw, bh = min(self.BLOC, W - bx), min(self.BLOC, H - by)
+                w, h = bw + 2 * marge, bh + 2 * marge
+                x0 = emprise.xMinimum() + (bx - marge) * step
+                y0 = emprise.yMaximum() - (by - marge) * step
+                utile = zones.masque(image, x0, y0, w, h, step)
+                if self.zone_lecture is not None:
+                    utile &= zones.masque(self.zone_lecture, x0, y0, w, h, step)
+                if not utile.any():
+                    continue
+                for r in range(0, h, pas):
+                    for c in range(0, w, pas):
+                        if utile[r:r + min(pas, h - r), c:c + min(pas, w - c)].any():
+                            n += 1
+        return n
+
     def _run(self):
         p = self.p
         seg = ouvrir_segmenteur(self.chemin, p["gpu"])
         res = p["resolution"] or seg.resolution_m
         self.resolution = res
         seuil = p["seuil"] if p["seuil"] is not None else seg.threshold
-        step = res * self.upm
-        if self.zone is not None and self.source.extent.contains(self.emprise):
-            # coin de l'emprise calé sur la grille de vignettes de l'image entière : à l'intérieur
-            # de la zone, le résultat est celui d'un calcul sur toute l'image
-            pas_m = (seg.tile - 2 * int(seg.tile * seg.overlap / 2)) * step
-            ox, oy, e = self.source.extent.xMinimum(), self.source.extent.yMaximum(), self.emprise
-            self.emprise = QgsRectangle(ox + math.floor((e.xMinimum() - ox) / pas_m) * pas_m, e.yMinimum(),
-                                        e.xMaximum(), oy - math.floor((oy - e.yMaximum()) / pas_m) * pas_m)
-        W = max(1, math.ceil(self.emprise.width() / step))
-        H = max(1, math.ceil(self.emprise.height() / step))
-        marge = seg.tile // 2
+        step, W, H, marge, self.emprise = self._grille(seg.tile, seg.overlap, res)
         amin = p["aire_min"] / (res * res)
         filtre = zones.Filtre(self.zone) if self.zone is not None else None
         batiment = p["regularisation"] == "batiment"

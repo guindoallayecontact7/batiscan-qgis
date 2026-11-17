@@ -33,14 +33,15 @@ from qgis.PyQt.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QToolButton,
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
@@ -59,7 +60,8 @@ from ..core.runtime import available_providers
 from ..core.sam_onnx import SamOnnx
 from ..core.tasks import TacheAuto, TacheJeuEntrainement, TachePoints, _mesureur, champs_emprises, couche_memoire
 from .outil_clic import OutilClic
-from .outil_zone import OutilPoint, OutilPolygone, bande
+from .compte import BandeauCompte, ouvrir_pro
+from .outil_zone import OutilCrayon, OutilPoint, OutilPolygone, bande
 
 REGULARISATIONS = [("auto", "Auto (rectangle, cercle ou contour)"), ("rectangle", "Rectangle orienté"),
                    ("simplifie", "Contour simplifié"), ("brut", "Contour brut")]
@@ -81,6 +83,23 @@ def _spin(val, mini, maxi, pas=1.0, dec=2, suffixe=""):
     if suffixe:
         s.setSuffix(" " + suffixe)
     return s
+
+
+def _aide_repliable(label):
+    """Texte d'aide caché derrière un petit bouton « ? » pour garder la fenêtre compacte."""
+    label.setWordWrap(True)
+    label.setVisible(False)
+    b = QToolButton()
+    b.setText("? Aide")
+    b.setCheckable(True)
+    b.setAutoRaise(True)
+    b.toggled.connect(label.setVisible)
+    w = QWidget()
+    v = QVBoxLayout(w)
+    v.setContentsMargins(0, 0, 0, 0)
+    v.addWidget(b)
+    v.addWidget(label)
+    return w
 
 
 def _combo_couche(filtre):
@@ -117,14 +136,25 @@ class DockBatiScan(QDockWidget):
         self._derniere_multi = None
 
         tabs = QTabWidget()
-        tabs.addTab(self._onglet_points(), "Points → emprises")
-        tabs.addTab(self._onglet_clic(), "Clic")
-        tabs.addTab(self._onglet_auto(), "Automatique")
-        tabs.addTab(self._onglet_multi(), "Multi-localités")
-        tabs.addTab(self._onglet_qc(), "Contrôle")
-        tabs.addTab(self._onglet_jeu(), "Entraînement")
-        tabs.addTab(self._onglet_modeles(), "Modèles")
-        self.setWidget(tabs)
+        tabs.setUsesScrollButtons(True)
+        tabs.setDocumentMode(True)
+        for page, court, long_ in ((self._onglet_auto(), "Auto", "Détection automatique sur une zone"),
+                                   (self._onglet_points(), "Points", "Points → emprises"),
+                                   (self._onglet_clic(), "Clic", "Un clic par toit"),
+                                   (self._onglet_multi(), "Multi", "Multi-localités"),
+                                   (self._onglet_qc(), "Contrôle", "Contrôle qualité"),
+                                   (self._onglet_jeu(), "Jeu", "Jeu d'entraînement"),
+                                   (self._onglet_modeles(), "Modèles", "Modèles")):
+            tabs.setTabToolTip(tabs.addTab(page, court), long_)
+        self.bandeau = BandeauCompte()
+        corps = QWidget()
+        cv = QVBoxLayout(corps)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(2)
+        cv.addWidget(self.bandeau)
+        cv.addWidget(tabs, 1)
+        self.setWidget(corps)
+        self.setMinimumWidth(260)
 
     # ------------------------------------------------------------------ utils
     def _scroll(self, w):
@@ -205,8 +235,7 @@ class DockBatiScan(QDockWidget):
         w = QWidget()
         f = QFormLayout(w)
         aide = QLabel(AIDE_POINTS)
-        aide.setWordWrap(True)
-        f.addRow(aide)
+        f.addRow(_aide_repliable(aide))
         self.pt_raster = _combo_couche(Qgis.LayerFilter.RasterLayer)
         self.pt_points = _combo_couche(Qgis.LayerFilter.PointLayer)
         self.pt_selection = QCheckBox("Sélection uniquement")
@@ -302,8 +331,7 @@ class DockBatiScan(QDockWidget):
         aide = QLabel("Cliquez au centre d'un toit pour ajouter son emprise dans la couche "
                       "« BatiScan – saisie ». Clic droit : annule le dernier ajout. "
                       "Pratique pour compléter les points sans emprise.")
-        aide.setWordWrap(True)
-        f.addRow(aide)
+        f.addRow(_aide_repliable(aide))
         self.clic_raster = _combo_couche(Qgis.LayerFilter.RasterLayer)
         self.clic_modele = self._combo_modeles("sam")
         self.clic_res = _spin(0.3, 0.05, 2.0, 0.05, 2, "m/px")
@@ -371,8 +399,7 @@ class DockBatiScan(QDockWidget):
                       "Le modèle « Orthophoto » convient aux quartiers denses de maisons en tôle, sur orthophoto "
                       "de drone ou image satellite. Tout modèle ONNX au format Deepness peut aussi être ajouté "
                       "(onglet Modèles).")
-        aide.setWordWrap(True)
-        f.addRow(aide)
+        f.addRow(_aide_repliable(aide))
         self.auto_raster = _combo_couche(Qgis.LayerFilter.RasterLayer)
         self.auto_modele = self._combo_modeles("segmenteur")
         self.auto_emprise = QgsExtentWidget()
@@ -386,7 +413,7 @@ class DockBatiScan(QDockWidget):
         self.auto_type_zone.addItem("Limites : couche de polygones", "couche")
         self.auto_type_zone.addItem("Polygone dessiné sur la carte", "dessin")
         self.auto_type_zone.addItem("Rayon autour d'un point", "rayon")
-        self.auto_type_zone.setToolTip("Les zones autres que le rectangle sont réservées aux modèles sur abonnement.")
+        self.auto_type_zone.setToolTip("Les zones autres que le rectangle sont réservées aux modèles en ligne.")
         self.auto_pages_zone = QStackedWidget()
         self.auto_pages_zone.addWidget(self.auto_emprise)
         page = QWidget()
@@ -400,12 +427,20 @@ class DockBatiScan(QDockWidget):
         page = QWidget()
         pv = QVBoxLayout(page)
         pv.setContentsMargins(0, 0, 0, 0)
-        b = QPushButton("Dessiner sur la carte")
+        ligne = QWidget()
+        lh = QHBoxLayout(ligne)
+        lh.setContentsMargins(0, 0, 0, 0)
+        b = QPushButton("Crayon")
+        b.setToolTip("Main levée : maintenez le clic gauche et tracez le contour ; relâchez pour fermer.")
+        b.clicked.connect(lambda: self._dessiner_zone(crayon=True))
+        lh.addWidget(b)
+        b = QPushButton("Point par point")
         b.setToolTip("Clic gauche : sommet ; clic droit ou double-clic : fermer ; Retour arrière : "
                      "retirer le dernier sommet ; Échap : recommencer.")
-        b.clicked.connect(self._dessiner_zone)
+        b.clicked.connect(lambda: self._dessiner_zone(crayon=False))
+        lh.addWidget(b)
         self.auto_dessin_txt = QLabel("Aucun polygone dessiné.")
-        pv.addWidget(b)
+        pv.addWidget(ligne)
         pv.addWidget(self.auto_dessin_txt)
         self.auto_pages_zone.addWidget(page)
         page = QWidget()
@@ -467,7 +502,7 @@ class DockBatiScan(QDockWidget):
             if not self.auto_modele.currentData().get("distant"):
                 QMessageBox.information(
                     self, "BatiScan", "Les limites en polygones, le polygone dessiné et le rayon autour d'un point "
-                    "sont réservés aux modèles sur abonnement (« Monde v18 (abonnement) »). "
+                    "sont réservés aux modèles en ligne (« Monde v18 (en ligne) »). "
                     "Avec ce modèle, utilisez l'emprise rectangulaire.")
                 return
             try:
@@ -490,7 +525,41 @@ class DockBatiScan(QDockWidget):
             if rep != QMessageBox.StandardButton.Yes:
                 return
         tache = TacheAuto(source, ext, crs_sortie, ch["onnx"], params, zone)
+        if abonnement.est_distant(ch["onnx"]) and not self._credit_suffisant(tache):
+            return
         self._lancer(tache, self._fin_auto)
+
+    def _credit_suffisant(self, tache):
+        """Modèle en ligne : compare le coût estimé de la zone au crédit restant du mois."""
+        try:
+            c = abonnement.compte()
+        except abonnement.ErreurAbonnement as e:
+            if e.code == 401:
+                self.bandeau.ouvrir_compte()
+            else:
+                QMessageBox.warning(self, "BatiScan", f"Compte BatiScan : {e}.")
+            return False
+        reste = c.get("vignettes_restantes")
+        if reste is None:
+            return True
+        besoin = tache.vignettes_prevues(abonnement.TUILE, abonnement.RECOUVREMENT,
+                                         tache.p["resolution"] or abonnement.RESOLUTION_M)
+        if besoin <= reste:
+            self._msg(f"Zone : environ {besoin} vignettes sur les {reste} qui restent ce mois.", duree=6)
+            return True
+        q = QMessageBox(self)
+        q.setWindowTitle("BatiScan")
+        q.setIcon(QMessageBox.Icon.Warning)
+        renouv = "/".join(reversed((c.get("renouvellement") or "")[:10].split("-")))
+        q.setText(f"Cette zone demande environ {besoin} vignettes ; il en reste {reste} ce mois "
+                  f"(renouvellement le {renouv}).")
+        q.setInformativeText("Réduisez la zone, ou passez à l'offre Pro pour un crédit plus grand.")
+        pro = q.addButton("Passer à Pro", QMessageBox.ButtonRole.AcceptRole) if c.get("gratuit") else None
+        q.addButton(QMessageBox.StandardButton.Cancel)
+        q.exec()
+        if pro is not None and q.clickedButton() is pro:
+            ouvrir_pro(self, c)
+        return False
 
     def _zone_auto(self, source):
         """Zone choisie dans l'onglet, dans le SCR de l'image."""
@@ -523,7 +592,7 @@ class DockBatiScan(QDockWidget):
         else:
             canvas.unsetMapTool(canvas.mapTool())
 
-    def _dessiner_zone(self):
+    def _dessiner_zone(self, crayon=False):
         crs = self.iface.mapCanvas().mapSettings().destinationCrs()
 
         def fini(geom):
@@ -531,8 +600,13 @@ class DockBatiScan(QDockWidget):
             self._rendre_outil()
             self._montrer_zone()
 
-        self._outil_zone(OutilPolygone(self.iface.mapCanvas(), fini))
-        self._msg("Dessinez la zone : clic gauche pour chaque sommet, clic droit pour fermer.", duree=8)
+        if crayon:
+            self._outil_zone(OutilCrayon(self.iface.mapCanvas(), fini))
+            self._msg("Crayon : maintenez le clic gauche et tracez le contour de la zone, relâchez pour fermer.",
+                      duree=8)
+        else:
+            self._outil_zone(OutilPolygone(self.iface.mapCanvas(), fini))
+            self._msg("Dessinez la zone : clic gauche pour chaque sommet, clic droit pour fermer.", duree=8)
 
     def _choisir_point_zone(self):
         crs = self.iface.mapCanvas().mapSettings().destinationCrs()
@@ -572,6 +646,8 @@ class DockBatiScan(QDockWidget):
             self._bande_zone.setToGeometry(geom, None)
 
     def _fin_auto(self, tache):
+        if abonnement.est_distant(tache.chemin):
+            self.bandeau.rafraichir()
         if not self._fin_tache(tache):
             return
         couche = couche_memoire(f"Détection – {tache.source.name}", tache.crs_sortie, "Polygon",
@@ -593,8 +669,7 @@ class DockBatiScan(QDockWidget):
             "avec un rayon calculé pour chaque point), soit la recherche des "
             "limites de villages dans un rayon (chaque village trouvé est compté à part). "
             "Une zone déjà analysée n'est jamais redétectée.")
-        aide.setWordWrap(True)
-        f.addRow(aide)
+        f.addRow(_aide_repliable(aide))
         self.multi_raster = _combo_couche(Qgis.LayerFilter.RasterLayer)
         self.multi_modele = self._combo_modeles("segmenteur")
         self.multi_loc = _combo_couche(Qgis.LayerFilter.PointLayer | Qgis.LayerFilter.PolygonLayer)
@@ -850,8 +925,7 @@ class DockBatiScan(QDockWidget):
         f.addRow(titre)
         aide = QLabel("Validité, chevauchements, doublons, débris et motifs de contrôle de la couche "
                       "« Emprises » ci-dessus. Les objets ne sont pas modifiés.")
-        aide.setWordWrap(True)
-        f.addRow(aide)
+        f.addRow(_aide_repliable(aide))
         self.qc_geo_couche = QCheckBox("Couche des anomalies")
         self.qc_geo_couche.setChecked(True)
         btn_geo = QPushButton("Contrôler la géométrie")
@@ -898,8 +972,7 @@ class DockBatiScan(QDockWidget):
         aide = QLabel("Exporte des vignettes image + masque à partir d'emprises vérifiées. "
                       "Ce jeu sert à entraîner un modèle adapté à votre zone (voir le dossier "
                       "« entrainement » du dépôt), à recharger ensuite dans l'onglet Modèles.")
-        aide.setWordWrap(True)
-        f.addRow(aide)
+        f.addRow(_aide_repliable(aide))
         self.jeu_raster = _combo_couche(Qgis.LayerFilter.RasterLayer)
         self.jeu_poly = _combo_couche(Qgis.LayerFilter.PolygonLayer)
         self.jeu_filtre = QCheckBox("Fiabilité « haute » uniquement")
@@ -978,19 +1051,6 @@ class DockBatiScan(QDockWidget):
             acces.setConfigId(prive.authcfg())
             acces.selectedConfigIdChanged.connect(prive.definir_authcfg)
             v.addWidget(acces)
-        v.addWidget(QLabel("Abonnement BatiScan (modèles calculés sur le serveur) : adresse du serveur, puis "
-                           "clé d'accès (configuration « Basic », clé dans le mot de passe) :"))
-        adresse = QLineEdit(abonnement.url())
-        adresse.setPlaceholderText("https://…")
-        adresse.editingFinished.connect(lambda: abonnement.definir_url(adresse.text()))
-        v.addWidget(adresse)
-        cle = QgsAuthConfigSelect(w)
-        cle.setConfigId(abonnement.authcfg())
-        cle.selectedConfigIdChanged.connect(abonnement.definir_authcfg)
-        v.addWidget(cle)
-        b5 = QPushButton("Vérifier mon abonnement")
-        b5.clicked.connect(self._verifier_abonnement)
-        v.addWidget(b5)
         self.cb_gpu = QCheckBox("Utiliser le GPU si possible")
         self.cb_gpu.setChecked(self._gpu())
         self.cb_gpu.toggled.connect(lambda x: QgsSettings().setValue("batiscan/gpu", x))
@@ -1004,7 +1064,7 @@ class DockBatiScan(QDockWidget):
     def _remplir_liste_modeles(self):
         self.liste_modeles.clear()
         for m in models.tous():
-            etat = "abonnement" if m.get("distant") else "intégré" if m.get("integre") else ("installé" if models.chemins(m) else
+            etat = "en ligne" if m.get("distant") else "intégré" if m.get("integre") else ("installé" if models.chemins(m) else
                                                         "à télécharger (privé)" if m.get("prive") else "à télécharger")
             usage = "pointage par clic" if m["type"] == "sam" else "détection automatique"
             it = QListWidgetItem(f"{m['nom']} | {usage} | {etat}")
@@ -1012,23 +1072,6 @@ class DockBatiScan(QDockWidget):
                 it.setToolTip(m["description"])
             it.setData(256, m)
             self.liste_modeles.addItem(it)
-
-    def _verifier_abonnement(self):
-        try:
-            c = abonnement.compte()
-        except abonnement.ErreurAbonnement as e:
-            QMessageBox.warning(self, "BatiScan", f"Abonnement : {e}.")
-            return
-        fin = "/".join(reversed((c.get("expire_le") or "")[:10].split("-")))
-        quota = c.get("vignettes_par_mois")
-        lignes = [
-            f"Client : {c.get('client')}",
-            f"Formule : {c.get('formule')}",
-            f"Abonnement {'actif' if c.get('abonnement_valide') else 'inactif'}"
-            + (f" jusqu’au {fin}" if fin else ""),
-            f"Vignettes utilisées ce mois : {c.get('vignettes_ce_mois')}" + (f" sur {quota}" if quota else ""),
-        ]
-        QMessageBox.information(self, "BatiScan", "\n".join(lignes))
 
     def _retirer_perso(self):
         it = self.liste_modeles.currentItem()

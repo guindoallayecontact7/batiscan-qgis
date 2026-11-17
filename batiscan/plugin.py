@@ -2,6 +2,7 @@
 
 import os
 
+from qgis.core import QgsSettings
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction, QMessageBox
@@ -61,4 +62,12 @@ class BatiScanPlugin:
             self.dock = DockBatiScan(self.iface, self.iface.mainWindow())
             self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
             self.dock.visibilityChanged.connect(self.action.setChecked)
+            # petite fenêtre flottante par défaut ; si l'utilisateur l'ancre, on s'en souvient
+            if not QgsSettings().value("batiscan/fenetre_ancree", False, type=bool):
+                self.dock.setFloating(True)
+                fen = self.iface.mainWindow().geometry()
+                self.dock.resize(360, min(600, int(fen.height() * 0.8)))
+                self.dock.move(fen.right() - 360 - 40, fen.top() + 120)
+            self.dock.topLevelChanged.connect(
+                lambda flottante: QgsSettings().setValue("batiscan/fenetre_ancree", not flottante))
         self.dock.setVisible(visible)
