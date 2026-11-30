@@ -12,7 +12,7 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from ..core import models, prive
+from ..core import fiches, models, prive
 from .compte import BandeauCompte
 
 from .pages.points import PagePoints
@@ -84,8 +84,8 @@ class DockBatiScan(PagePoints, PageClic, PageAuto, PageMulti, PageControle, Page
         c = QComboBox()
         for m in models.tous(type_):
             c.addItem(m["nom"], m)
-            if m.get("description"):
-                c.setItemData(c.count() - 1, m["description"], Qt.ItemDataRole.ToolTipRole)
+            if fiches.texte(m):
+                c.setItemData(c.count() - 1, fiches.texte(m), Qt.ItemDataRole.ToolTipRole)
         return c
 
     def _rafraichir_combos(self):
@@ -98,8 +98,8 @@ class DockBatiScan(PagePoints, PageClic, PageAuto, PageMulti, PageControle, Page
             c.clear()
             for m in models.tous(t):
                 c.addItem(m["nom"], m)
-                if m.get("description"):
-                    c.setItemData(c.count() - 1, m["description"], Qt.ItemDataRole.ToolTipRole)
+                if fiches.texte(m):
+                    c.setItemData(c.count() - 1, fiches.texte(m), Qt.ItemDataRole.ToolTipRole)
             i = c.findText(actuel)
             if i >= 0:
                 c.setCurrentIndex(i)
@@ -151,3 +151,5 @@ class DockBatiScan(PagePoints, PageClic, PageAuto, PageMulti, PageControle, Page
             self.iface.mapCanvas().unsetMapTool(self._outil)
         if getattr(self, "_outil_relecture", None) is not None:
             self.iface.mapCanvas().unsetMapTool(self._outil_relecture)
+        if getattr(self, "_outil_rideau", None) is not None:
+            self.iface.mapCanvas().unsetMapTool(self._outil_rideau)

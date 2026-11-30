@@ -16,7 +16,7 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from ...core import models, prive
+from ...core import fiches, models, prive
 from ...core.runtime import available_providers
 
 
@@ -67,8 +67,8 @@ class PageModeles:
                                                         "à télécharger (privé)" if m.get("prive") else "à télécharger")
             usage = "pointage par clic" if m["type"] == "sam" else "détection automatique"
             it = QListWidgetItem(f"{m['nom']} | {usage} | {etat}")
-            if m.get("description"):
-                it.setToolTip(m["description"])
+            if fiches.texte(m):
+                it.setToolTip(fiches.texte(m))
             it.setData(256, m)
             self.liste_modeles.addItem(it)
 

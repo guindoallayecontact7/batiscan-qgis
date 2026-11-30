@@ -1,14 +1,17 @@
 """Relecture et correction des bâtiments détectés, avant enregistrement."""
 
-from qgis.core import Qgis, QgsProject
+from qgis.core import Qgis, QgsCoordinateTransform, QgsFeature, QgsGeometry, QgsProject
 from qgis.PyQt import sip
-from qgis.PyQt.QtWidgets import QFormLayout, QGridLayout, QLabel, QMessageBox, QPushButton, QWidget
+from qgis.PyQt.QtWidgets import QFileDialog, QFormLayout, QGridLayout, QLabel, QMessageBox, QPushButton, QWidget
 
 from ...core import models
 from ...core.image_source import SourceImage
+from ...core.jeu_relecture import RELUS, TacheJeuRelecture
+from ...core.tasks import couche_memoire
 from ...core.relecture import LIBELLES, ContourInteractif, Relecture
 from ...core.sam_onnx import SamOnnx
 from ..outil_relecture import OutilRelecture
+from ..rideau import OutilRideau
 from ..widgets import _aide_repliable, _combo_couche, _spin, _style_relecture
 
 AIDE_RELECTURE = (
@@ -71,6 +74,21 @@ class PageRelecture:
         classer.clicked.connect(lambda: self._ouvrir_classement(self.rel_couche.currentLayer(),
                                                                 self.rel_raster.currentLayer()))
         f.addRow(classer)
+        jeu = QPushButton("Exporter les corrections pour réentraîner le modèle…")
+        jeu.setToolTip("Vignettes image + masque au format des scripts d'entraînement : bâtiments relus, "
+                       "objets supprimés comme faux positifs, le reste ignoré.")
+        jeu.clicked.connect(self._exporter_corrections)
+        f.addRow(jeu)
+        self.rideau_couche = _combo_couche(Qgis.LayerFilter.All)
+        self.rideau_btn = QPushButton("Rideau de comparaison")
+        self.rideau_btn.setCheckable(True)
+        self.rideau_btn.setToolTip("La couche choisie n'est dessinée qu'à gauche d'une ligne que l'on fait glisser "
+                                   "sur la carte : comparer deux détections, une détection et l'image, deux dates. "
+                                   "Échap ou un nouveau clic sur le bouton pour arrêter.")
+        self.rideau_btn.toggled.connect(self._basculer_rideau)
+        f.addRow("Comparer", self.rideau_couche)
+        f.addRow(self.rideau_btn)
+        self._outil_rideau = None
         self._relecture = None
         self._outil_relecture = None
         self._etat_relecture()
@@ -90,6 +108,27 @@ class PageRelecture:
         if raster is not None:
             params["IMAGE"] = raster.id()
         processing.execAlgorithmDialog("batiscan:classer", params)
+
+    def _basculer_rideau(self, actif):
+        canvas = self.iface.mapCanvas()
+        if not actif:
+            if self._outil_rideau is not None and canvas.mapTool() is self._outil_rideau:
+                canvas.unsetMapTool(self._outil_rideau)
+            self._outil_rideau = None
+            return
+        couche = self.rideau_couche.currentLayer()
+        if couche is None:
+            self.rideau_btn.setChecked(False)
+            return
+
+        def fin():
+            self.rideau_btn.blockSignals(True)
+            self.rideau_btn.setChecked(False)
+            self.rideau_btn.blockSignals(False)
+
+        self._outil_rideau = OutilRideau(canvas, couche, fin)
+        canvas.setMapTool(self._outil_rideau)
+        canvas.setFocus()
 
     def proposer_relecture(self, couche, raster=None):
         """Après une détection : la nouvelle couche est prête à relire."""
@@ -175,9 +214,75 @@ class PageRelecture:
         if not ok:
             QMessageBox.warning(self, "BatiScan", "Enregistrement impossible :\n" + "\n".join(erreurs[:10]))
             return
-        self._msg("Corrections enregistrées dans « " + self._relecture.couche.name() + " ».",
-                  Qgis.MessageLevel.Success, 8)
+        couche = self._relecture.couche
+        if self._relecture.supprimes:
+            faux = couche_memoire(f"Faux positifs – {couche.name()}", couche.crs(), "Polygon")
+            feats = []
+            for g in self._relecture.supprimes:
+                ft = QgsFeature()
+                ft.setGeometry(g)
+                feats.append(ft)
+            faux.dataProvider().addFeatures(feats)
+            faux.updateExtents()
+            ancien = self._couche_faux(couche)
+            if ancien is not None:  # une relecture précédente : on cumule
+                faux.dataProvider().addFeatures(list(ancien.getFeatures()))
+                QgsProject.instance().removeMapLayer(ancien.id())
+            QgsProject.instance().addMapLayer(faux, False)
+            QgsProject.instance().layerTreeRoot().insertLayer(0, faux).setItemVisibilityChecked(False)
+        self._msg(f"Corrections enregistrées dans « {couche.name()} »"
+                  + (f" ; {len(self._relecture.supprimes)} faux positifs gardés pour réentraîner le modèle."
+                     if self._relecture.supprimes else "."), Qgis.MessageLevel.Success, 8)
         self._fin_relecture()
+
+    @staticmethod
+    def _couche_faux(couche):
+        nom = f"Faux positifs – {couche.name()}"
+        return next((c for c in QgsProject.instance().mapLayersByName(nom)), None)
+
+    def _exporter_corrections(self):
+        couche, raster = self.rel_couche.currentLayer(), self.rel_raster.currentLayer()
+        if couche is None or raster is None:
+            self._msg("Choisissez la couche relue et son image.", Qgis.MessageLevel.Warning)
+            return
+        if couche.isEditable() and couche.isModified():
+            self._msg("Enregistrez d'abord les corrections.", Qgis.MessageLevel.Warning)
+            return
+        i = couche.fields().indexOf("relecture")
+        if i < 0:
+            self._msg("Cette couche n'a pas encore été relue (champ « relecture » absent).", Qgis.MessageLevel.Warning)
+            return
+        dossier = QFileDialog.getExistingDirectory(self, "Dossier du jeu d'entraînement")
+        if not dossier:
+            return
+        source = SourceImage(raster)
+        tr = QgsCoordinateTransform(couche.crs(), source.crs, QgsProject.instance())
+        relus, autres = [], []
+        for ft in couche.getFeatures():
+            if not ft.hasGeometry():
+                continue
+            g = QgsGeometry(ft.geometry())
+            g.transform(tr)
+            (relus if ft[i] in RELUS else autres).append(g)
+        faux = []
+        fc = self._couche_faux(couche)
+        if fc is not None:
+            trf = QgsCoordinateTransform(fc.crs(), source.crs, QgsProject.instance())
+            for ft in fc.getFeatures():
+                g = QgsGeometry(ft.geometry())
+                g.transform(trf)
+                faux.append(g)
+        if not relus and not faux:
+            self._msg("Aucun objet relu à exporter.", Qgis.MessageLevel.Warning)
+            return
+        tache = TacheJeuRelecture(source, relus, faux, autres, dossier, f"{couche.name()}_{raster.name()}",
+                                  self.rel_res.value())
+        self._lancer(tache, self._fin_export_corrections)
+
+    def _fin_export_corrections(self, tache):
+        if self._fin_tache(tache):
+            self._msg(f"{tache.n} vignettes écrites dans {tache.dossier} ({len(tache.relus)} bâtiments relus, "
+                      f"{len(tache.faux)} faux positifs).", Qgis.MessageLevel.Success, 12)
 
     def _abandonner_relecture(self):
         if self._relecture is None:

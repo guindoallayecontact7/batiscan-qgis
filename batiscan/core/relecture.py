@@ -46,6 +46,7 @@ class Relecture:
         self.da = _mesureur(couche.crs())
         noms = set(couche.fields().names())
         self._complete = all(n in noms for n in champs_emprises().names())
+        self.supprimes = []  # objets supprimés et enregistrés : faux positifs, utiles pour réentraîner
 
     # ------------------------------------------------------------ session
     def demarrer(self):
@@ -66,7 +67,15 @@ class Relecture:
         c = self.couche
         if not c.isEditable():
             return True, []
+        buf = c.editBuffer()
+        ids = list(buf.deletedFeatureIds()) if buf is not None else []
+        perdus = []
+        if ids:
+            req = QgsFeatureRequest().setFilterFids(ids).setNoAttributes()
+            perdus = [QgsGeometry(f.geometry()) for f in c.dataProvider().getFeatures(req) if f.hasGeometry()]
         ok = c.commitChanges()
+        if ok:
+            self.supprimes.extend(perdus)
         return ok, list(c.commitErrors())
 
     def abandonner(self):

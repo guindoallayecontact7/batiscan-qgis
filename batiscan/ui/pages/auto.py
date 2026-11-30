@@ -156,6 +156,10 @@ class PageAuto:
         self.auto_conseils.setWordWrap(True)
         self.auto_conseils.setTextFormat(Qt.TextFormat.RichText)
         f.addRow(self.auto_conseils)
+        self.auto_conseille = QPushButton()
+        self.auto_conseille.setVisible(False)
+        self.auto_conseille.clicked.connect(self._prendre_modele_conseille)
+        f.addRow(self.auto_conseille)
         self.auto_raster.layerChanged.connect(self._maj_conseils_auto)
         self.auto_modele.currentIndexChanged.connect(self._maj_conseils_auto)
         self._maj_conseils_auto()
@@ -176,6 +180,21 @@ class PageAuto:
             c = []
         self.auto_conseils.setText(conseils.html(c))
         self.auto_conseils.setVisible(bool(c))
+        try:
+            rec = conseils.modele_conseille(self.auto_raster.currentLayer(), self.auto_modele.currentData(),
+                                            self._installes())
+        except Exception:
+            rec = None
+        i = next((k for k in range(self.auto_modele.count())
+                  if rec and (self.auto_modele.itemData(k) or {}).get("id") == rec), -1)
+        self._conseille_index = i
+        if i >= 0:
+            self.auto_conseille.setText(f"Utiliser le modèle conseillé : {self.auto_modele.itemText(i)}")
+        self.auto_conseille.setVisible(i >= 0)
+
+    def _prendre_modele_conseille(self):
+        if getattr(self, "_conseille_index", -1) >= 0:
+            self.auto_modele.setCurrentIndex(self._conseille_index)
 
     def _estimer(self, tache, ch, modele, params, km2, raster):
         """Nombre de vignettes et durée estimée (si la vitesse de ce poste est connue) ; affiche les conseils."""

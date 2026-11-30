@@ -29,6 +29,17 @@ def resolution_native_m(couche):
     return upp * QgsUnitTypes.fromUnitToUnitFactor(crs.mapUnits(), Qgis.DistanceUnit.Meters)
 
 
+def modele_conseille(couche, modele, modeles_installes=()):
+    """Identifiant d'un modèle installé mieux adapté à l'image que le modèle choisi, ou None.
+
+    Seule règle mesurée : orthophoto de drone avec Sahel 1 → modèle Orthophoto (maisons serrées d'Abidjan :
+    F1 0,69 contre 0,41). Elle ne vaut que pour un quartier dense ; en village, Sahel 1 reste meilleur."""
+    nat = resolution_native_m(couche)
+    if nat is None or nat >= DRONE_M or not modele or modele.get("id") not in ("sahel1", "prive_sahel1"):
+        return None
+    return next((m for m in ("prive_orthophoto", "orthophoto") if m in modeles_installes), None)
+
+
 def avant(couche, modele, resolution_modele_m=None, km2=None, vignettes=None, secondes=None,
           modeles_installes=()):
     """Conseils avant le lancement. modele : entrée du catalogue (dict)."""
