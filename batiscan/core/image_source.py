@@ -36,6 +36,7 @@ class SourceImage:
 
     def __init__(self, layer, bands=(1, 2, 3)):
         self.name = layer.name()
+        self.uri = layer.source()  # sert seulement à reconnaître l'image (empreinte de reprise)
         self.crs = layer.crs()
         self.extent = QgsRectangle(layer.extent())
         self.provider = layer.dataProvider().clone()

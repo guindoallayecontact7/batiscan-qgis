@@ -10,6 +10,7 @@ from qgis.core import (
 )
 from qgis.gui import QgsExtentWidget
 from qgis.PyQt import sip
+from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -23,8 +24,9 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from ...core import abonnement
+from ...core import abonnement, conseils, estimation, models
 from ...core import zone as zones
+from ...core.abonnement import ouvrir as ouvrir_segmenteur
 from ...core.image_source import SourceImage
 from ...core.tasks import TacheAuto, _mesureur, champs_emprises, couche_memoire
 from ..compte import date_heure_fr, ouvrir_pro
@@ -145,9 +147,48 @@ class PageAuto:
         avance.toggled.connect(options.setVisible)
         f.addRow(avance)
         f.addRow(options)
+        self.auto_conseils = QLabel()
+        self.auto_conseils.setWordWrap(True)
+        self.auto_conseils.setTextFormat(Qt.TextFormat.RichText)
+        f.addRow(self.auto_conseils)
+        self.auto_raster.layerChanged.connect(self._maj_conseils_auto)
+        self.auto_modele.currentIndexChanged.connect(self._maj_conseils_auto)
+        self._maj_conseils_auto()
         btn.setMinimumHeight(34)
         f.addRow(btn)
         return self._scroll(w)
+
+    @staticmethod
+    def _installes():
+        return [m["id"] for m in models.tous("segmenteur") if not m.get("distant") and models.chemins(m)]
+
+    def _maj_conseils_auto(self, *_):
+        """Conseils immédiats (sans charger le modèle) : image, résolution, type de modèle."""
+        try:
+            c = conseils.avant(self.auto_raster.currentLayer(), self.auto_modele.currentData(),
+                               modeles_installes=self._installes())
+        except Exception:  # un conseil ne doit jamais empêcher de travailler
+            c = []
+        self.auto_conseils.setText(conseils.html(c))
+        self.auto_conseils.setVisible(bool(c))
+
+    def _estimer(self, tache, ch, modele, params, km2, raster):
+        """Nombre de vignettes et durée estimée (si la vitesse de ce poste est connue) ; affiche les conseils."""
+        n = s = None
+        res_m = None
+        if not abonnement.est_distant(ch["onnx"]):
+            try:
+                seg = ouvrir_segmenteur(ch["onnx"], params["gpu"])  # session gardée en cache pour la tâche
+                res_m = params["resolution"] or seg.resolution_m
+                n = tache.vignettes_prevues(seg.tile, seg.overlap, res_m)
+                v = estimation.vitesse(modele["id"], params["gpu"])
+                s = n * v if v else None
+            except Exception:
+                n = s = None
+        c = conseils.avant(raster, modele, res_m, km2, n, s, self._installes())
+        self.auto_conseils.setText(conseils.html(c))
+        self.auto_conseils.setVisible(bool(c))
+        return n, s
 
     def _lancer_auto(self):
         raster = self.auto_raster.currentLayer()
@@ -174,20 +215,45 @@ class PageAuto:
         crs_sortie = QgsProject.instance().crs()
         if crs_sortie.isGeographic() or not crs_sortie.isValid():
             crs_sortie = source.crs
+        modele = self.auto_modele.currentData()
         params = {"resolution": self.auto_res.value() or None, "seuil": self.auto_seuil.value() or None,
                   "aire_min": self.auto_amin.value(), "regularisation": self.auto_reg.currentData(),
-                  "gpu": self._gpu()}
+                  "gpu": self._gpu(), "modele_id": modele["id"]}
         upm = source.units_per_meter(ext.center())
         km2 = (zone.area() if zone is not None else ext.width() * ext.height()) / (upm * upm) / 1e6
-        if km2 > 25:
-            rep = QMessageBox.question(self, "BatiScan", f"La zone couvre {km2:.0f} km². "
-                                       "Le traitement peut être long. Continuer ?")
+        tache = TacheAuto(source, ext, crs_sortie, ch["onnx"], params, zone)
+        n, secondes = self._estimer(tache, ch, modele, params, km2, raster)
+        if (secondes and secondes > 900) or (secondes is None and km2 > 25):
+            duree = estimation.texte_duree(secondes) if secondes else "plusieurs heures possibles"
+            rep = QMessageBox.question(self, "BatiScan", f"La zone couvre {km2:.1f} km²"
+                                       + (f" ({n} vignettes)" if n else "") + f" : {duree}. Continuer ?")
             if rep != QMessageBox.StandardButton.Yes:
                 return
-        tache = TacheAuto(source, ext, crs_sortie, ch["onnx"], params, zone)
         if abonnement.est_distant(ch["onnx"]) and not self._credit_suffisant(tache):
             return
+        if not self._reprendre(tache.preparer_reprise(), "blocs d'image"):
+            return
         self._lancer(tache, self._fin_auto)
+
+    def _reprendre(self, rep, unite):
+        """Calcul interrompu sur la même zone : propose de repartir des blocs déjà faits.
+        Renvoie False si l'utilisateur annule le lancement."""
+        n = rep.nb_faits()
+        if not n:
+            return True
+        q = QMessageBox(self)
+        q.setWindowTitle("BatiScan")
+        q.setIcon(QMessageBox.Icon.Question)
+        q.setText(f"Un calcul interrompu sur la même image, avec les mêmes réglages, a déjà traité {n} {unite}.")
+        q.setInformativeText("Reprendre là où il s'est arrêté, ou tout recalculer ?")
+        reprendre = q.addButton("Reprendre", QMessageBox.ButtonRole.AcceptRole)
+        tout = q.addButton("Tout recalculer", QMessageBox.ButtonRole.DestructiveRole)
+        q.addButton(QMessageBox.StandardButton.Cancel)
+        q.exec()
+        if q.clickedButton() is tout:
+            rep.effacer()
+            return True
+        return q.clickedButton() is reprendre
 
     def _credit_suffisant(self, tache):
         """Modèle en ligne : compare le coût estimé de la zone au crédit restant (mois gratuit ou pass Pro)."""
@@ -350,6 +416,12 @@ class PageAuto:
         _style_emprises(couche)
         QgsProject.instance().addMapLayer(couche)
         self.proposer_relecture(couche, self.auto_raster.currentLayer())
-        self._msg(f"{len(tache.resultats)} bâtiments détectés (résolution {tache.resolution} m/px). "
-                  "Onglet « Relire » : vérifier et corriger avant de les garder.",
-                  Qgis.MessageLevel.Success, 10)
+        nv = sum(1 for f in tache.resultats if f["fiabilite"] == "a_verifier")
+        c = conseils.apres(len(tache.resultats), nv)
+        self.auto_conseils.setText(conseils.html(c))
+        self.auto_conseils.setVisible(True)
+        repris = f" ({tache.blocs_repris} blocs repris d'un calcul interrompu)" if getattr(tache, "blocs_repris", 0) else ""
+        attention = any(n == "attention" for n, _ in c)
+        self._msg(f"{len(tache.resultats)} bâtiments détectés (résolution {tache.resolution} m/px){repris}. "
+                  + (c[0][1] if attention else "Onglet « Relire » : vérifier et corriger avant de les garder."),
+                  Qgis.MessageLevel.Warning if attention else Qgis.MessageLevel.Success, 12)

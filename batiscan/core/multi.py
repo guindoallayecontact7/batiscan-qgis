@@ -15,6 +15,7 @@ les mêmes bâtiments et une zone déjà vue ne repasse pas par le modèle.
 """
 
 import math
+import time
 import traceback
 from datetime import date
 
@@ -32,7 +33,7 @@ from qgis.core import (
 )
 from qgis.PyQt.QtCore import QMetaType
 
-from . import formes
+from . import estimation, formes, reprise
 from .abonnement import ErreurAbonnement
 from .abonnement import ouvrir as ouvrir_segmenteur
 from .tasks import (ImageIncomplete, _mesureur, _sans_enceintes, _TacheBase, a_verifier,
@@ -102,6 +103,8 @@ class Detections:
         self.villages = {}  # id d'objet -> frozenset du village
         self.annule = None
         self.cellules_traitees = 0
+        self.reprise = None  # core.reprise.Reprise : cellules déjà calculées lors d'un lancement interrompu
+        self.cellules_reprises = 0
 
     # -- grille -----------------------------------------------------------
     def couvrir(self, rect):
@@ -125,8 +128,16 @@ class Detections:
         n = int(math.ceil(c / step))
         m = self.seg.tile // 2
         x0, y0 = i * c - m * step, (j + 1) * c + m * step
-        brut = detecter_bloc(self.seg, self.source, x0, y0, n + 2 * m, n + 2 * m, step, self.seuil,
-                             self.aire_min / (self.res * self.res), None, None, self.annule)
+        brut = self.reprise.objets((i, j)) if self.reprise is not None else None
+        if brut is None:
+            brut = detecter_bloc(self.seg, self.source, x0, y0, n + 2 * m, n + 2 * m, step, self.seuil,
+                                 self.aire_min / (self.res * self.res), None, None, self.annule)
+            if self.annule and self.annule():
+                return  # cellule incomplète : ni gardée ni écrite, elle sera refaite
+            if self.reprise is not None:
+                self.reprise.ecrire((i, j), brut)
+        else:
+            self.cellules_reprises += 1
         self.cellules_traitees += 1
         if not brut:
             return
@@ -262,12 +273,23 @@ class TacheMulti(_TacheBase):
             self.erreur = traceback.format_exc()
             return False
 
+    def preparer_reprise(self):
+        """Cellules d'image déjà détectées lors d'un lancement interrompu sur la même image, avec le même
+        modèle et les mêmes réglages de détection (les localités peuvent changer entre deux lancements)."""
+        p = self.p
+        empreinte = reprise.cle("multi", getattr(self.source, "uri", self.source.name), self.chemin, CELLULE_PX,
+                                round(self.upm_ref, 9), p["resolution"], p["seuil"], p["aire_min"])
+        self.reprise = reprise.Reprise(empreinte, f"Multi-localités – {self.source.name}")
+        return self.reprise
+
     # ------------------------------------------------------------------
     def _run(self):
         p = self.p
         seg = ouvrir_segmenteur(self.chemin, p["gpu"])
+        debut = time.perf_counter()
         det = Detections(self.source, seg, p, self.upm_ref)
         det.annule = self.isCanceled
+        det.reprise = getattr(self, "reprise", None)
         self.det = det
         self.resolution = det.res
         self.da = _mesureur(self.crs_sortie)
@@ -323,7 +345,12 @@ class TacheMulti(_TacheBase):
             "zones_vides": sans,
             "non_traitees": non_traitees,
             "cellules": det.cellules_traitees,
+            "cellules_reprises": det.cellules_reprises,
         }
+        if det.reprise is not None:
+            det.reprise.effacer()
+        if p.get("modele_id") and getattr(seg, "n_vignettes", 0):
+            estimation.apprendre(p["modele_id"], p["gpu"], time.perf_counter() - debut, seg.n_vignettes)
         return True
 
     # -- zones ------------------------------------------------------------

@@ -220,7 +220,10 @@ class PageMulti:
                 "plusieurs km² d'image : le traitement peut durer plusieurs heures. Continuer ?")
             if rep != QMessageBox.StandardButton.Yes:
                 return
+        params["modele_id"] = self.multi_modele.currentData()["id"]
         tache = TacheMulti(source, localites, limites, crs_sortie, ch["onnx"], params)
+        if not self._reprendre(tache.preparer_reprise(), "cellules d'image"):
+            return
         tache._nom_localites = loc_lyr.name()
         self.multi_btn.setEnabled(False)
         self.multi_txt.setPlainText(f"Comptage de {len(localites)} localités en cours…")
@@ -257,6 +260,8 @@ class PageMulti:
                   *([f"Localités non traitées (imagerie en ligne indisponible, à relancer) : {s['non_traitees']}"]
                     if s.get("non_traitees") else []),
                   f"Cellules d'image analysées : {s['cellules']} (résolution {tache.resolution} m/px)",
+                  *([f"dont reprises d'un lancement interrompu : {s['cellules_reprises']}"]
+                    if s.get("cellules_reprises") else []),
                   "", "Détail par zone :"]
         for z in tache.zones:
             lim = f" / {z['limite']}" if z["limite"] else ""

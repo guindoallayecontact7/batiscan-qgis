@@ -30,7 +30,7 @@ from qgis.core import (
 )
 from qgis.PyQt.QtCore import QMetaType, pyqtSignal
 
-from . import formes, zone as zones
+from . import estimation, formes, reprise, zone as zones
 from .point_prompt import Criteres, segmenter_point
 from .sam_onnx import SamOnnx
 from .abonnement import ErreurAbonnement
@@ -359,9 +359,22 @@ class TacheAuto(_TacheBase):
                             n += 1
         return n
 
+    def preparer_reprise(self):
+        """Fichier de reprise propre à ce calcul (image, zone, modèle, réglages) ; à appeler avant run."""
+        r = self.emprise
+        empreinte = reprise.cle("auto", getattr(self.source, "uri", self.source.name), self.chemin,
+                                [round(v, 6) for v in (r.xMinimum(), r.yMinimum(), r.xMaximum(), r.yMaximum())],
+                                self.zone.asWkt(6) if self.zone is not None else "", self.BLOC,
+                                {k: v for k, v in self.p.items() if k not in ("gpu", "modele_id")})
+        self.reprise = reprise.Reprise(empreinte, f"Détection – {self.source.name}")
+        return self.reprise
+
     def _run(self):
         p = self.p
         seg = ouvrir_segmenteur(self.chemin, p["gpu"])
+        debut = time.perf_counter()
+        rep = getattr(self, "reprise", None)
+        self.blocs_repris = 0
         res = p["resolution"] or seg.resolution_m
         self.resolution = res
         seuil = p["seuil"] if p["seuil"] is not None else seg.threshold
@@ -386,8 +399,17 @@ class TacheAuto(_TacheBase):
             def garde(c, r, bw=bw, bh=bh):
                 return marge <= c < marge + bw and marge <= r < marge + bh  # sinon : bloc voisin
 
-            for geom, proba in detecter_bloc(seg, self.source, x0, y0, w, h, step, seuil, amin,
-                                             garde, prog, self.isCanceled, self.zone_lecture):
+            brut = rep.objets((bx, by)) if rep is not None else None
+            if brut is None:
+                brut = detecter_bloc(seg, self.source, x0, y0, w, h, step, seuil, amin,
+                                     garde, prog, self.isCanceled, self.zone_lecture)
+                if self.isCanceled():
+                    return False  # bloc incomplet : il sera refait à la reprise
+                if rep is not None:
+                    rep.ecrire((bx, by), brut)
+            else:
+                self.blocs_repris += 1
+            for geom, proba in brut:
                 if filtre is not None and not filtre.garde(geom):
                     continue
                 if batiment:
@@ -406,6 +428,11 @@ class TacheAuto(_TacheBase):
             feats = [self._emprise(g, forme, s, da, aujourdhui, e is not None and e < formes.SEUIL_CONTRASTE)
                      for (g, forme, s), e in zip(objets, ecarts)]
         self.resultats = feats
+        self.nb_vignettes = getattr(seg, "n_vignettes", 0)
+        if p.get("modele_id") and self.nb_vignettes:
+            estimation.apprendre(p["modele_id"], p["gpu"], time.perf_counter() - debut, self.nb_vignettes)
+        if rep is not None:
+            rep.effacer()
         return True
 
     def _emprise(self, geom, forme, proba, da, aujourdhui, faible_contraste=False):

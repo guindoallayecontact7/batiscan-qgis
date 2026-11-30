@@ -49,6 +49,7 @@ class OnnxSegmenter:
         # bâtiments qui se touchent (voir TacheAuto).
         c = self.meta.get("batiscan_contour")
         self.contour = int(c) if c is not None else None
+        self.n_vignettes = 0  # vignettes passées par le modèle (estimation de la durée)
 
     def _classe_batiment(self):
         for k, v in self.class_names.items():
@@ -109,6 +110,7 @@ class OnnxSegmenter:
                     n += 1  # rien à calculer : la tuile reste à zéro
                     continue
                 p = self.probabilites(vignette)
+                self.n_vignettes = getattr(self, "n_vignettes", 0) + 1
                 out[:, r:r + hh, c:c + ww] = p[:, marge:marge + hh, marge:marge + ww]
                 n += 1
                 if progress:

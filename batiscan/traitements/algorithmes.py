@@ -205,9 +205,13 @@ class AlgoDetecter(_Base):
 
     def processAlgorithm(self, parameters, context, feedback):
         from ..core.tasks import TacheAuto, champs_emprises
-        tache = TacheAuto(self._source, self._emprise, self._crs, self._chemin, self._params, self._zone)
+        tache = TacheAuto(self._source, self._emprise, self._crs, self._chemin,
+                          dict(self._params, modele_id=self._modele["id"]), self._zone)
         self._brancher(tache, feedback)
         feedback.pushInfo(f"Modèle : {self._modele['nom']}")
+        n = tache.preparer_reprise().nb_faits()
+        if n:
+            feedback.pushInfo(f"Reprise d'un calcul interrompu : {n} blocs d'image déjà faits.")
         try:
             ok = tache._run()
         except Exception as exc:
