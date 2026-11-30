@@ -106,5 +106,38 @@ class TestRelectureUI(unittest.TestCase):
         self.assertIsNone(d._relecture)
 
 
+    def test_consignes(self):
+        from qgis.PyQt.QtWidgets import QMessageBox
+        d = self.dock
+        n = self.couche.featureCount()
+        nv = sum(1 for f in self.couche.getFeatures() if f["fiabilite"] == "a_verifier")
+        d.rel_consigne.setText("combien de bâtiments à l'écran ?")
+        d._executer_consigne()
+        self.assertIn("Compris : compter", d.rel_reponse.text())
+        self.assertIn("bâtiment", d.rel_reponse.text())
+        d.rel_consigne.setText("sélectionne les objets à vérifier")
+        d._executer_consigne()
+        self.assertEqual(self.couche.selectedFeatureCount(), nv)
+        d.rel_consigne.setText("bonjour")
+        d._executer_consigne()
+        self.assertIn("pas compris", d.rel_reponse.text())
+        ancien = QMessageBox.question
+        QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
+        try:
+            d.rel_consigne.setText("supprime les objets à vérifier")
+            d._executer_consigne()
+        finally:
+            QMessageBox.question = ancien
+        self.assertEqual(self.couche.featureCount(), n - nv)
+        d.rel_consigne.setText("annule")
+        d._executer_consigne()
+        self.assertEqual(self.couche.featureCount(), n)
+        d.rel_consigne.setText("montre les bâtiments mitoyens")
+        d._executer_consigne()
+        self.assertIn("Classer", d.rel_reponse.text())
+
+        self.couche.rollBack()
+
+
 if __name__ == "__main__":
     unittest.main()

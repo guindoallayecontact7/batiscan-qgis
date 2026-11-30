@@ -2,9 +2,19 @@
 
 from qgis.core import Qgis, QgsCoordinateTransform, QgsFeature, QgsGeometry, QgsProject
 from qgis.PyQt import sip
-from qgis.PyQt.QtWidgets import QFileDialog, QFormLayout, QGridLayout, QLabel, QMessageBox, QPushButton, QWidget
+from qgis.PyQt.QtWidgets import (
+    QFileDialog,
+    QFormLayout,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QWidget,
+)
 
-from ...core import models
+from ...core import consignes, models
 from ...core.image_source import SourceImage
 from ...core.jeu_relecture import RELUS, TacheJeuRelecture
 from ...core.tasks import couche_memoire
@@ -22,6 +32,23 @@ AIDE_RELECTURE = (
     "Ctrl + Z annuler, Ctrl + Y rétablir. Rien n'est écrit avant « Enregistrer » ; "
     "le champ « relecture » garde ce qui a été fait à chaque objet."
 )
+
+
+AIDE_CONSIGNES = (
+    "Écrivez une consigne en français ; BatiScan montre ce qu'il a compris avant d'agir.\n"
+    "Exemples :\n"
+    "  combien de bâtiments de plus de 100 m² à l'écran ?\n"
+    "  sélectionne les objets à vérifier de moins de 15 m²\n"
+    "  accepte les bâtiments fiables de plus de 40 m²\n"
+    "  supprime les objets à vérifier de moins de 8 m²\n"
+    "  montre les cases rondes ; zoome sur le plus grand bâtiment\n"
+    "  compte les grands bâtiments mitoyens (après « Classer »)\n"
+    "  classe les bâtiments ; détecte les bâtiments ici ; annule\n"
+    "Conditions comprises : surface, petits, moyens, grands, très grands, à vérifier, fiables, "
+    "non relus, ajoutés, corrigés, ronds, rectangulaires, mitoyens, isolés, densité, score, toits clairs ou "
+    "sombres. Portée : à l'écran, dans la sélection, sinon toute la couche."
+)
+CHAMPS_CLASSEMENT = {"classe_taille", "nb_mitoyens", "densite_ha", "luminosite_toit"}
 
 
 class PageRelecture:
@@ -43,6 +70,22 @@ class PageRelecture:
         f.addRow("Modèle SAM", self.rel_modele)
         f.addRow("Résolution", self.rel_res)
         f.addRow(self.rel_btn)
+        ligne = QWidget()
+        lh = QHBoxLayout(ligne)
+        lh.setContentsMargins(0, 0, 0, 0)
+        self.rel_consigne = QLineEdit()
+        self.rel_consigne.setPlaceholderText("Consigne : combien de bâtiments de plus de 100 m² à l'écran ?")
+        self.rel_consigne.setToolTip(AIDE_CONSIGNES)
+        self.rel_consigne.returnPressed.connect(self._executer_consigne)
+        b = QPushButton("Exécuter")
+        b.clicked.connect(self._executer_consigne)
+        lh.addWidget(self.rel_consigne, 1)
+        lh.addWidget(b)
+        f.addRow(ligne)
+        self.rel_reponse = QLabel()
+        self.rel_reponse.setWordWrap(True)
+        self.rel_reponse.setVisible(False)
+        f.addRow(self.rel_reponse)
         grille = QWidget()
         g = QGridLayout(grille)
         g.setContentsMargins(0, 0, 0, 0)
@@ -108,6 +151,86 @@ class PageRelecture:
         if raster is not None:
             params["IMAGE"] = raster.id()
         processing.execAlgorithmDialog("batiscan:classer", params)
+
+    def _repondre(self, texte, attention=False):
+        couleur = "#b35806" if attention else "#2c7bb6"
+        self.rel_reponse.setText(f"<span style='color:{couleur}'>●</span> {texte}")
+        self.rel_reponse.setVisible(True)
+
+    def _executer_consigne(self):
+        it = consignes.interpreter(self.rel_consigne.text())
+        if not it.comprise:
+            raison = "; ".join(it.erreurs) or "consigne non comprise"
+            self._repondre(f"Je n'ai pas compris ({raison}). Survolez la zone de saisie pour voir des exemples.", True)
+            return
+        compris = f"Compris : {it.description()}."
+        canvas = self.iface.mapCanvas()
+        if it.action == "annuler":
+            couche = self._relecture.couche if self._relecture is not None else self.rel_couche.currentLayer()
+            if couche is not None and couche.isEditable() and couche.undoStack().canUndo():
+                couche.undoStack().undo()
+                self._repondre(compris + " Dernier geste annulé.")
+                self._apres_geste(None)
+            else:
+                self._repondre(compris + " Rien à annuler.", True)
+            return
+        if it.action == "detecter":
+            raster = self.rel_raster.currentLayer() or self.auto_raster.currentLayer()
+            if raster is None:
+                self._repondre(compris + " Choisissez d'abord une image.", True)
+                return
+            self.auto_raster.setLayer(raster)
+            self.auto_type_zone.setCurrentIndex(self.auto_type_zone.findData("rectangle"))
+            self.auto_emprise.setOutputExtentFromUser(canvas.extent(), canvas.mapSettings().destinationCrs())
+            self._repondre(compris + " Détection lancée sur la vue, avec les réglages de l'onglet Détecter.")
+            self._lancer_auto()
+            return
+        couche = self.rel_couche.currentLayer()
+        if couche is None:
+            self._repondre(compris + " Choisissez d'abord la couche de bâtiments.", True)
+            return
+        if it.action == "classer":
+            self._repondre(compris)
+            self._ouvrir_classement(couche, self.rel_raster.currentLayer())
+            return
+        vue = QgsCoordinateTransform(canvas.mapSettings().destinationCrs(), couche.crs(),
+                                     QgsProject.instance()).transformBoundingBox(canvas.extent())
+        ids, manquants = consignes.objets(couche, it, vue)
+        if manquants:
+            conseil = (" Lancez d'abord « Classer les bâtiments » et relisez la couche classée."
+                       if set(manquants) & CHAMPS_CLASSEMENT else "")
+            self._repondre(compris + " Champ absent de la couche : " + ", ".join(manquants) + "." + conseil, True)
+            return
+        if it.action == "compter":
+            self._repondre(compris + " " + consignes.bilan(couche, ids))
+            return
+        if not ids:
+            self._repondre(compris + " Aucun objet ne correspond.", True)
+            return
+        if it.action in ("selectionner", "zoomer"):
+            couche.selectByIds(ids)
+            canvas.zoomToSelected(couche)
+            if it.action == "zoomer" or len(ids) == 1:
+                canvas.zoomScale(max(canvas.scale(), 500))
+            canvas.refresh()
+            self._repondre(compris + f" {len(ids)} objet{'s' if len(ids) > 1 else ''} sélectionné"
+                           f"{'s' if len(ids) > 1 else ''}. " + consignes.bilan(couche, ids))
+            return
+        # accepter ou supprimer : toujours confirmé, et annulable par Ctrl+Z tant que rien n'est enregistré
+        rep = QMessageBox.question(self, "BatiScan", f"{compris}\n\n{len(ids)} objet(s) concerné(s). Continuer ?\n"
+                                   "(Ctrl+Z annule ; rien n'est écrit avant « Enregistrer les corrections ».)")
+        if rep != QMessageBox.StandardButton.Yes:
+            self._repondre(compris + " Abandonné.")
+            return
+        if self._relecture is None or self._relecture.couche is not couche:
+            self.rel_btn.setChecked(True)
+        if self._relecture is None:
+            self._repondre(compris + " La relecture n'a pas pu démarrer sur cette couche.", True)
+            return
+        n = (self._relecture.accepter(ids) if it.action == "accepter" else self._relecture.supprimer(ids))
+        self._apres_geste(None)
+        self._repondre(compris + f" {n} objet(s) {'accepté' if it.action == 'accepter' else 'supprimé'}(s). "
+                       "Ctrl+Z pour annuler.")
 
     def _basculer_rideau(self, actif):
         canvas = self.iface.mapCanvas()
