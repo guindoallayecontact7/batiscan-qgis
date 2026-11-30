@@ -50,10 +50,12 @@ class SamOnnx:
         self.embedding = self.enc.run(None, {self.enc_input: x})[0]
 
     # -- décodage ---------------------------------------------------------
-    def predict(self, points, labels):
+    def predict(self, points, labels, mask_input=None):
         """Masques candidats pour des points en pixels de l'image d'origine.
 
         points : liste de (col, ligne) ; labels : 1 = bâtiment, 0 = à exclure.
+        mask_input : logits basse résolution (256 × 256) d'une prédiction précédente, pour affiner
+        un contour clic après clic ; self.logits garde ceux du meilleur masque renvoyé.
         Renvoie une liste de (masque booléen (H, W), score) triée par score.
         """
         coords = np.asarray(points, np.float32).reshape(-1, 2) * self.scale
@@ -63,12 +65,14 @@ class SamOnnx:
         labs = np.concatenate([labs, np.array([-1], np.float32)])[None]
         fh, fw = self.fed_size
         out_size = self.canvas if self.raw_hwc else self.fed_size
-        masks, scores, _ = self.dec.run(None, {
+        avec_masque = mask_input is not None
+        masks, scores, basse = self.dec.run(None, {
             "image_embeddings": self.embedding,
             "point_coords": coords,
             "point_labels": labs,
-            "mask_input": np.zeros((1, 1, 256, 256), np.float32),
-            "has_mask_input": np.zeros(1, np.float32),
+            "mask_input": (np.asarray(mask_input, np.float32).reshape(1, 1, 256, 256) if avec_masque
+                           else np.zeros((1, 1, 256, 256), np.float32)),
+            "has_mask_input": np.ones(1, np.float32) if avec_masque else np.zeros(1, np.float32),
             "orig_im_size": np.array(out_size, np.float32),
         })
         h, w = self.orig_size
@@ -77,6 +81,7 @@ class SamOnnx:
             logit = masks[0, k, :fh, :fw]
             if logit.shape != (h, w):
                 logit = cv2.resize(logit, (w, h), interpolation=cv2.INTER_LINEAR)
-            out.append((logit > 0.0, float(scores[0, k])))
+            out.append((logit > 0.0, float(scores[0, k]), k))
         out.sort(key=lambda m: -m[1])
-        return out
+        self.logits = np.asarray(basse)[0, out[0][2]] if np.ndim(basse) == 4 else None
+        return [(m, s) for m, s, _ in out]

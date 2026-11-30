@@ -22,9 +22,11 @@ from .pages.multi import PageMulti
 from .pages.controle import PageControle
 from .pages.jeu import PageJeu
 from .pages.modeles import PageModeles
+from .pages.relecture import PageRelecture
 
 
-class DockBatiScan(PagePoints, PageClic, PageAuto, PageMulti, PageControle, PageJeu, PageModeles, QDockWidget):
+class DockBatiScan(PagePoints, PageClic, PageAuto, PageMulti, PageControle, PageJeu, PageModeles,
+                   PageRelecture, QDockWidget):
     def __init__(self, iface, parent=None):
         super().__init__("BatiScan – bâtiments", parent)
         self.setObjectName("BatiScanDock")
@@ -42,6 +44,7 @@ class DockBatiScan(PagePoints, PageClic, PageAuto, PageMulti, PageControle, Page
             contenu.setUsesScrollButtons(True)
             contenu.setDocumentMode(True)
             for page, court, long_ in ((self._onglet_auto(), "Auto", "Détection automatique sur une zone"),
+                                       (self._onglet_relecture(), "Relire", "Relire et corriger les bâtiments"),
                                        (self._onglet_points(), "Points", "Points → emprises"),
                                        (self._onglet_clic(), "Clic", "Un clic par toit"),
                                        (self._onglet_multi(), "Multi", "Multi-localités"),
@@ -50,8 +53,12 @@ class DockBatiScan(PagePoints, PageClic, PageAuto, PageMulti, PageControle, Page
                                        (self._onglet_modeles(), "Modèles", "Modèles")):
                 contenu.setTabToolTip(contenu.addTab(page, court), long_)
         else:
-            # version publiée : une seule page, image → modèle → zone → lancer
-            contenu = self._onglet_auto()
+            # version publiée : détecter, puis relire et corriger
+            contenu = QTabWidget()
+            contenu.setDocumentMode(True)
+            contenu.setTabToolTip(contenu.addTab(self._onglet_auto(), "Détecter"), "Image, modèle, zone, lancer")
+            contenu.setTabToolTip(contenu.addTab(self._onglet_relecture(), "Relire"),
+                                  "Relire et corriger les bâtiments avant de les garder")
         self.bandeau = BandeauCompte()
         corps = QWidget()
         cv = QVBoxLayout(corps)
@@ -83,9 +90,9 @@ class DockBatiScan(PagePoints, PageClic, PageAuto, PageMulti, PageControle, Page
 
     def _rafraichir_combos(self):
         for nom, t in (("pt_modele", "sam"), ("clic_modele", "sam"), ("auto_modele", "segmenteur"),
-                       ("multi_modele", "segmenteur")):
+                       ("multi_modele", "segmenteur"), ("rel_modele", "sam")):
             c = getattr(self, nom, None)
-            if c is None:  # onglet absent de la version publiée
+            if c is None or not c.isEnabled():  # onglet absent de la version publiée, ou relecture en cours
                 continue
             actuel = c.currentText()
             c.clear()
@@ -139,7 +146,8 @@ class DockBatiScan(PagePoints, PageClic, PageAuto, PageMulti, PageControle, Page
             return False
         return True
 
-
     def fermer(self):
         if self._outil:
             self.iface.mapCanvas().unsetMapTool(self._outil)
+        if getattr(self, "_outil_relecture", None) is not None:
+            self.iface.mapCanvas().unsetMapTool(self._outil_relecture)

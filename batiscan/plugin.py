@@ -2,7 +2,7 @@
 
 import os
 
-from qgis.core import QgsSettings
+from qgis.core import QgsApplication, QgsSettings
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction, QMessageBox
@@ -15,6 +15,7 @@ class BatiScanPlugin:
         self.iface = iface
         self.dock = None
         self.action = None
+        self.fournisseur = None
 
     def initGui(self):
         icone = QIcon(os.path.join(os.path.dirname(__file__), "icon.png"))
@@ -23,8 +24,18 @@ class BatiScanPlugin:
         self.action.triggered.connect(self.basculer)
         self.iface.addToolBarIcon(self.action)
         self.iface.addPluginToRasterMenu("BatiScan", self.action)
+        self.initProcessing()
+
+    def initProcessing(self):
+        """Algorithmes batiscan:etat, batiscan:detecter et batiscan:contour_points dans Processing."""
+        from .traitements.fournisseur import FournisseurBatiScan
+        self.fournisseur = FournisseurBatiScan()
+        QgsApplication.processingRegistry().addProvider(self.fournisseur)
 
     def unload(self):
+        if self.fournisseur is not None:
+            QgsApplication.processingRegistry().removeProvider(self.fournisseur)
+            self.fournisseur = None
         if self.dock:
             self.dock.fermer()
             self.iface.removeDockWidget(self.dock)

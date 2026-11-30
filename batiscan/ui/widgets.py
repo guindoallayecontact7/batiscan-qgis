@@ -60,6 +60,25 @@ def _style_emprises(couche):
     couche.setRenderer(QgsCategorizedSymbolRenderer("fiabilite", cats))
 
 
+EXPRESSION_RELUE = ("CASE WHEN \"relecture\" IN ('accepte', 'ajoute', 'corrige', 'fusionne') "
+                    "THEN 'relu' ELSE \"fiabilite\" END")
+
+
+def _style_relecture(couche):
+    """Pendant la relecture : les objets déjà traités passent en bleu (couches BatiScan seulement)."""
+    r = couche.renderer()
+    if not isinstance(r, QgsCategorizedSymbolRenderer) or r.classAttribute() not in ("fiabilite", EXPRESSION_RELUE):
+        return
+    if couche.fields().indexOf("relecture") < 0:
+        return
+    _style_emprises(couche)
+    r = couche.renderer()
+    sym = QgsFillSymbol.createSimple({"color": "44,123,182,40", "outline_color": "#2c7bb6", "outline_width": "0.6"})
+    r.addCategory(QgsRendererCategory("relu", sym, "relu (accepté, ajouté, corrigé, fusionné)"))
+    r.setClassAttribute(EXPRESSION_RELUE)
+    couche.triggerRepaint()
+
+
 def _choisir_champ_nom(combo, couche):
     combo.setLayer(couche)
     combo.setField(champ_nom(couche))

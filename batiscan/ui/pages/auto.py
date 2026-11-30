@@ -349,5 +349,7 @@ class PageAuto:
                                 champs_emprises(), tache.resultats)
         _style_emprises(couche)
         QgsProject.instance().addMapLayer(couche)
-        self._msg(f"{len(tache.resultats)} bâtiments détectés (résolution {tache.resolution} m/px).",
+        self.proposer_relecture(couche, self.auto_raster.currentLayer())
+        self._msg(f"{len(tache.resultats)} bâtiments détectés (résolution {tache.resolution} m/px). "
+                  "Onglet « Relire » : vérifier et corriger avant de les garder.",
                   Qgis.MessageLevel.Success, 10)
