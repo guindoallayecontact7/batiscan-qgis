@@ -11,7 +11,7 @@ import os
 from qgis.core import QgsProcessingProvider
 from qgis.PyQt.QtGui import QIcon
 
-from .algorithmes import AlgoContourPoints, AlgoDetecter, AlgoEtat
+from .algorithmes import AlgoClasser, AlgoContourPoints, AlgoDetecter, AlgoEtat
 
 
 class FournisseurBatiScan(QgsProcessingProvider):
@@ -28,5 +28,5 @@ class FournisseurBatiScan(QgsProcessingProvider):
         return QIcon(os.path.join(os.path.dirname(os.path.dirname(__file__)), "icon.png"))
 
     def loadAlgorithms(self):
-        for algo in (AlgoEtat(), AlgoDetecter(), AlgoContourPoints()):
+        for algo in (AlgoEtat(), AlgoDetecter(), AlgoContourPoints(), AlgoClasser()):
             self.addAlgorithm(algo)

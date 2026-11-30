@@ -143,6 +143,11 @@ class PageAuto:
         fo.addRow("Seuil de probabilité", self.auto_seuil)
         fo.addRow("Surface minimale", self.auto_amin)
         fo.addRow("Forme", self.auto_reg)
+        self.auto_mitoyens = QCheckBox("Murs mitoyens communs (quartiers denses)")
+        self.auto_mitoyens.setToolTip("Deux bâtiments séparés par une fente de moins de 1 m sur au moins 2 m "
+                                      "reçoivent un mur commun, sans chevauchement. Utile pour un plan parcellaire ; "
+                                      "sans effet sur le comptage. Mode Bâtiment seulement.")
+        fo.addRow("", self.auto_mitoyens)
         options.setVisible(False)
         avance.toggled.connect(options.setVisible)
         f.addRow(avance)
@@ -218,7 +223,7 @@ class PageAuto:
         modele = self.auto_modele.currentData()
         params = {"resolution": self.auto_res.value() or None, "seuil": self.auto_seuil.value() or None,
                   "aire_min": self.auto_amin.value(), "regularisation": self.auto_reg.currentData(),
-                  "gpu": self._gpu(), "modele_id": modele["id"]}
+                  "gpu": self._gpu(), "modele_id": modele["id"], "mitoyens": self.auto_mitoyens.isChecked()}
         upm = source.units_per_meter(ext.center())
         km2 = (zone.area() if zone is not None else ext.width() * ext.height()) / (upm * upm) / 1e6
         tache = TacheAuto(source, ext, crs_sortie, ch["onnx"], params, zone)
@@ -421,6 +426,8 @@ class PageAuto:
         self.auto_conseils.setText(conseils.html(c))
         self.auto_conseils.setVisible(True)
         repris = f" ({tache.blocs_repris} blocs repris d'un calcul interrompu)" if getattr(tache, "blocs_repris", 0) else ""
+        if getattr(tache, "murs_communs", 0):
+            repris += f", {tache.murs_communs} murs mitoyens communs"
         attention = any(n == "attention" for n, _ in c)
         self._msg(f"{len(tache.resultats)} bâtiments détectés (résolution {tache.resolution} m/px){repris}. "
                   + (c[0][1] if attention else "Onglet « Relire » : vérifier et corriger avant de les garder."),

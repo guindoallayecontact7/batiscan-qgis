@@ -30,7 +30,7 @@ from qgis.core import (
 )
 from qgis.PyQt.QtCore import QMetaType, pyqtSignal
 
-from . import estimation, formes, reprise, zone as zones
+from . import estimation, formes, mitoyens, reprise, zone as zones
 from .point_prompt import Criteres, segmenter_point
 from .sam_onnx import SamOnnx
 from .abonnement import ErreurAbonnement
@@ -375,6 +375,7 @@ class TacheAuto(_TacheBase):
         debut = time.perf_counter()
         rep = getattr(self, "reprise", None)
         self.blocs_repris = 0
+        self.murs_communs = 0
         res = p["resolution"] or seg.resolution_m
         self.resolution = res
         seuil = p["seuil"] if p["seuil"] is not None else seg.threshold
@@ -427,6 +428,8 @@ class TacheAuto(_TacheBase):
             ecarts = formes.contrastes(self.source, [o[0] for o in objets], self.upm)
             feats = [self._emprise(g, forme, s, da, aujourdhui, e is not None and e < formes.SEUIL_CONTRASTE)
                      for (g, forme, s), e in zip(objets, ecarts)]
+            if p.get("mitoyens"):
+                feats = self._murs_mitoyens(feats, da)
         self.resultats = feats
         self.nb_vignettes = getattr(seg, "n_vignettes", 0)
         if p.get("modele_id") and self.nb_vignettes:
@@ -434,6 +437,22 @@ class TacheAuto(_TacheBase):
         if rep is not None:
             rep.effacer()
         return True
+
+    def _murs_mitoyens(self, feats, da):
+        """Murs communs, calculés dans le SCR de sortie : une reprojection faite après rendrait des
+        contours communs légèrement sécants. Les attributs des objets modifiés sont recalculés."""
+        from .relecture import unites_par_metre
+        objets = [(f.geometry(), i) for i, f in enumerate(feats)]
+        res, self.murs_communs = mitoyens.accrocher(objets, unites_par_metre(self.crs_sortie))
+        for (g, i) in res:
+            f = feats[i]
+            if g.equals(f.geometry()):
+                continue
+            fc = "faible_contraste" in (f["controle"] or "")
+            f.setGeometry(g)
+            f["surface_m2"] = round(da.measureArea(g), 1)
+            completer(f, da, fc)
+        return feats
 
     def _emprise(self, geom, forme, proba, da, aujourdhui, faible_contraste=False):
         geom = QgsGeometry(geom)

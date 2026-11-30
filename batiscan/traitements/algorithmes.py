@@ -12,7 +12,9 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsFeatureRequest,
+    QgsFeature,
     QgsFeatureSink,
+    QgsFields,
     QgsGeometry,
     QgsProcessing,
     QgsProcessingAlgorithm,
@@ -158,6 +160,8 @@ class AlgoDetecter(_Base):
             "AIRE_MIN", "Surface minimale (m²)", QgsProcessingParameterNumber.Type.Double, 6.0, minValue=0.0))
         self.addParameter(QgsProcessingParameterEnum("FORME", "Forme", [t for _, t in FORMES], defaultValue=0))
         self.addParameter(QgsProcessingParameterBoolean("GPU", "Utiliser la carte graphique si possible", _gpu()))
+        self.addParameter(QgsProcessingParameterBoolean(
+            "MITOYENS", "Murs mitoyens communs (fentes de moins de 1 m, mode Bâtiment)", False))
         self.addParameter(QgsProcessingParameterFeatureSink("OUTPUT", "Bâtiments", QgsProcessing.SourceType.TypeVectorPolygon))
         self.addOutput(QgsProcessingOutputNumber("NB_BATIMENTS", "Nombre de bâtiments"))
         self.addOutput(QgsProcessingOutputNumber("NB_A_VERIFIER", "Dont à vérifier"))
@@ -199,7 +203,8 @@ class AlgoDetecter(_Base):
                         "seuil": self.parameterAsDouble(parameters, "SEUIL", context) or None,
                         "aire_min": self.parameterAsDouble(parameters, "AIRE_MIN", context),
                         "regularisation": FORMES[self.parameterAsEnum(parameters, "FORME", context)][0],
-                        "gpu": self.parameterAsBool(parameters, "GPU", context)}
+                        "gpu": self.parameterAsBool(parameters, "GPU", context),
+                        "mitoyens": self.parameterAsBool(parameters, "MITOYENS", context)}
         self._crs = _crs_sortie(self._source, self._emprise.center())
         return True
 
@@ -327,3 +332,100 @@ class AlgoContourPoints(_Base):
                                  f"{', '.join(str(i) for i in tache.echecs[:50])}{'…' if len(tache.echecs) > 50 else ''})")
         return {"OUTPUT": dest, "NB_EMPRISES": len(tache.resultats), "NB_ECHECS": len(tache.echecs)}
 
+
+
+# ---------------------------------------------------------------------------------------------------
+class AlgoClasser(_Base):
+    def name(self):
+        return "classer"
+
+    def displayName(self):
+        return "Classer les bâtiments (taille, mitoyenneté, densité, toit)"
+
+    def shortHelpString(self):
+        return ("Ajoute à chaque bâtiment des mesures utiles pour l'électrification et le foncier : "
+                "classe_taille (petit < 20 m², moyen < 60, grand < 150, tres_grand < 400, exceptionnel au-delà), "
+                "nb_mitoyens (bâtiments à moins de 1 m), densite_ha (bâtiments par hectare dans un rayon de "
+                "50 m) et, si une image est donnée, luminosite_toit (L* de 0 à 100). Ce sont des mesures : elles "
+                "ne disent ni l'usage du bâtiment ni le matériau du toit. Seuils de taille tirés de 112 940 "
+                "bâtiments de 60 villages du Mali.")
+
+    def initAlgorithm(self, config=None):
+        self.addParameter(QgsProcessingParameterFeatureSource(
+            "INPUT", "Bâtiments", [QgsProcessing.SourceType.TypeVectorPolygon]))
+        self.addParameter(QgsProcessingParameterRasterLayer("IMAGE", "Image (luminosité du toit)", optional=True))
+        self.addParameter(QgsProcessingParameterFeatureSink("OUTPUT", "Bâtiments classés",
+                                                            QgsProcessing.SourceType.TypeVectorPolygon))
+
+    def prepareAlgorithm(self, parameters, context, feedback):
+        self._dependances()
+        src = self.parameterAsSource(parameters, "INPUT", context)
+        if src is None:
+            raise QgsProcessingException("Couche de bâtiments introuvable.")
+        self._crs = src.sourceCrs()
+        self._wkb = src.wkbType()
+        self._feats = [f for f in src.getFeatures() if f.hasGeometry()]
+        self._champs = src.fields()
+        self._source = None
+        image = self.parameterAsRasterLayer(parameters, "IMAGE", context)
+        if image is not None:
+            from ..core.image_source import SourceImage
+            self._source = SourceImage(image)
+        return True
+
+    def processAlgorithm(self, parameters, context, feedback):
+        from ..core import classement
+        from ..core import zone as zones
+        from ..core.relecture import unites_par_metre
+        champs = QgsFields()
+        noms = {n for n, _ in classement.CHAMPS}
+        for c in self._champs:
+            if c.name() not in noms:
+                champs.append(c)
+        for c in classement.champs():
+            champs.append(c)
+        sink, dest = self.parameterAsSink(parameters, "OUTPUT", context, champs, self._wkb, self._crs)
+        if not self._feats:
+            return {"OUTPUT": dest}
+        # calculs dans un SCR métrique
+        crs_m = self._crs
+        if crs_m.isGeographic():
+            crs_m = QgsCoordinateReferenceSystem(zones.epsg_utm(self._feats[0].geometry().centroid().asPoint(),
+                                                                self._crs))
+        tr = QgsCoordinateTransform(self._crs, crs_m, context.transformContext())
+        geoms = []
+        for f in self._feats:
+            g = QgsGeometry(f.geometry())
+            g.transform(tr)
+            geoms.append(g)
+        i_s = self._champs.indexOf("surface_m2")
+        surfaces = [f[i_s] if i_s >= 0 and f[i_s] not in (None, "") else None for f in self._feats]
+        upm = unites_par_metre(crs_m)
+        if any(s is None for s in surfaces):
+            surfaces = None
+        res = classement.classer(geoms, upm, None, surfaces, feedback.isCanceled,
+                                 lambda v: feedback.setProgress(v * (0.5 if self._source else 1.0)))
+        if res is None:
+            return {}
+        if self._source is not None:
+            tr_i = QgsCoordinateTransform(self._crs, self._source.crs, context.transformContext())
+            gi = []
+            for f in self._feats:
+                g = QgsGeometry(f.geometry())
+                g.transform(tr_i)
+                gi.append(g)
+            upm_i = self._source.units_per_meter(gi[0].centroid().asPoint())
+            for r, lum in zip(res, classement.luminosites(self._source, gi, upm_i, feedback.isCanceled)):
+                r["luminosite_toit"] = lum
+        for f, r in zip(self._feats, res):
+            nf = QgsFeature(champs)
+            nf.setGeometry(f.geometry())
+            for c in champs:
+                nom = c.name()
+                nf[nom] = r[nom] if nom in r else f[nom]
+            sink.addFeature(nf, QgsFeatureSink.Flag.FastInsert)
+        tailles = {}
+        for r in res:
+            tailles[r["classe_taille"]] = tailles.get(r["classe_taille"], 0) + 1
+        feedback.pushInfo("Classes de taille : " + ", ".join(f"{k} {v}" for k, v in tailles.items()))
+        return {"OUTPUT": dest}

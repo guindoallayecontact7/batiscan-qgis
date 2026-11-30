@@ -66,10 +66,30 @@ class PageRelecture:
         self.rel_abandonner.clicked.connect(self._abandonner_relecture)
         f.addRow(self.rel_enregistrer)
         f.addRow(self.rel_abandonner)
+        classer = QPushButton("Classer les bâtiments (taille, mitoyenneté, densité, toit)…")
+        classer.setToolTip("Ajoute classe_taille, nb_mitoyens, densite_ha et luminosite_toit dans une nouvelle couche.")
+        classer.clicked.connect(lambda: self._ouvrir_classement(self.rel_couche.currentLayer(),
+                                                                self.rel_raster.currentLayer()))
+        f.addRow(classer)
         self._relecture = None
         self._outil_relecture = None
         self._etat_relecture()
         return self._scroll(w)
+
+    def _ouvrir_classement(self, couche, raster=None):
+        """Ouvre l'algorithme batiscan:classer de Processing, prérempli."""
+        if couche is None:
+            self._msg("Choisissez la couche de bâtiments à classer.", Qgis.MessageLevel.Warning)
+            return
+        if self._relecture is not None and self._relecture.couche is couche and couche.isModified():
+            self._msg("Enregistrez d'abord les corrections : le classement lit la couche enregistrée.",
+                      Qgis.MessageLevel.Warning, 8)
+            return
+        import processing
+        params = {"INPUT": couche.id()}
+        if raster is not None:
+            params["IMAGE"] = raster.id()
+        processing.execAlgorithmDialog("batiscan:classer", params)
 
     def proposer_relecture(self, couche, raster=None):
         """Après une détection : la nouvelle couche est prête à relire."""

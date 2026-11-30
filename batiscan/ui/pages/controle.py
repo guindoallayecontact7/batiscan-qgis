@@ -48,6 +48,9 @@ class PageControle:
         btn_geo.clicked.connect(self._lancer_qc_geo)
         f.addRow("", self.qc_geo_couche)
         f.addRow(btn_geo)
+        classer = QPushButton("Classer les bâtiments (taille, mitoyenneté, densité, toit)…")
+        classer.clicked.connect(lambda: self._ouvrir_classement(self.qc_poly.currentLayer()))
+        f.addRow(classer)
         return self._scroll(w)
 
     def _lancer_qc_geo(self):

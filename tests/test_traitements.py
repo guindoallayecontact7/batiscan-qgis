@@ -45,7 +45,7 @@ def _lancer(ident, params):
 class TestFournisseur(unittest.TestCase):
     def test_algorithmes_enregistres(self):
         ids = {a.id() for a in FOURNISSEUR.algorithms()}
-        self.assertEqual(ids, {"batiscan:etat", "batiscan:detecter", "batiscan:contour_points"})
+        self.assertEqual(ids, {"batiscan:etat", "batiscan:detecter", "batiscan:contour_points", "batiscan:classer"})
 
     def test_etat(self):
         res, _ = _lancer("batiscan:etat", {})
@@ -75,6 +75,12 @@ class TestDetecter(unittest.TestCase):
         self.assertGreaterEqual(out.fields().indexOf("fiabilite"), 0)
         # toutes les emprises restent dans la zone
         self.assertTrue(all(QgsGeometry.fromRect(zone).intersects(g.geometry()) for g in out.getFeatures()))
+        # classes et luminosité du toit lue sur l'image
+        res3, ctx3 = _lancer("batiscan:classer", {"INPUT": out, "IMAGE": raster.id(), "OUTPUT": "memory:"})
+        cl = ctx3.getMapLayer(res3["OUTPUT"])
+        lums = [f["luminosite_toit"] for f in cl.getFeatures()] if cl is not None else []
+        self.assertTrue(lums and sum(v is not None for v in lums) > 0.9 * len(lums))
+        self.assertTrue(all(0 <= v <= 100 for v in lums if v is not None))
         # emprises SAM à partir des centres des bâtiments détectés
         ids_sam = [m for m in ("mobilesam", "sam_vit_b") if _modele(m)]
         if ids_sam:
