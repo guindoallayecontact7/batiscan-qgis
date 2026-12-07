@@ -54,7 +54,8 @@ def masque(relus, faux, autres, x0, y1, taille, pas, upm):
     bord = (cv2.dilate(lab, noyau) != cv2.erode(lab, noyau))
     bord = cv2.dilate(bord.astype(np.uint8), noyau).astype(bool) & cv2.dilate(bat.astype(np.uint8), noyau).astype(bool)
     r = max(1, int(round(ABORDS_M * upm / pas)))
-    connu = cv2.dilate((bat | (fx > 0)).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)))
+    disque = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    connu = cv2.dilate((bat | (fx > 0)).astype(np.uint8), disque)
     m = np.full((taille, taille), IGNORE, np.uint8)
     m[connu > 0] = 0
     m[(fx > 0) & ~bat] = 3

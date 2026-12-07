@@ -104,4 +104,3 @@ def luminosites(source, geoms, upm, annule=None, res_m=0.3, bloc_m=150.0):
 
 def _parties(g):
     return g.asMultiPolygon() if g.isMultipart() else [g.asPolygon()]
-

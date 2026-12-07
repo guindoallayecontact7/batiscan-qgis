@@ -444,7 +444,8 @@ class PageAuto:
         c = conseils.apres(len(tache.resultats), nv)
         self.auto_conseils.setText(conseils.html(c))
         self.auto_conseils.setVisible(True)
-        repris = f" ({tache.blocs_repris} blocs repris d'un calcul interrompu)" if getattr(tache, "blocs_repris", 0) else ""
+        repris = (f" ({tache.blocs_repris} blocs repris d'un calcul interrompu)"
+                  if getattr(tache, "blocs_repris", 0) else "")
         if getattr(tache, "murs_communs", 0):
             repris += f", {tache.murs_communs} murs mitoyens communs"
         attention = any(n == "attention" for n, _ in c)

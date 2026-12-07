@@ -32,7 +32,8 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
-FORMES = [("batiment", "Bâtiment (formes droites, sans superposition)"), ("auto", "Auto (rectangle, cercle ou contour)"),
+FORMES = [("batiment", "Bâtiment (formes droites, sans superposition)"),
+          ("auto", "Auto (rectangle, cercle ou contour)"),
           ("rectangle", "Rectangle orienté"), ("simplifie", "Contour simplifié"), ("brut", "Contour brut")]
 
 
@@ -162,7 +163,8 @@ class AlgoDetecter(_Base):
         self.addParameter(QgsProcessingParameterBoolean("GPU", "Utiliser la carte graphique si possible", _gpu()))
         self.addParameter(QgsProcessingParameterBoolean(
             "MITOYENS", "Murs mitoyens communs (fentes de moins de 1 m, mode Bâtiment)", False))
-        self.addParameter(QgsProcessingParameterFeatureSink("OUTPUT", "Bâtiments", QgsProcessing.SourceType.TypeVectorPolygon))
+        self.addParameter(QgsProcessingParameterFeatureSink("OUTPUT", "Bâtiments",
+                                                            QgsProcessing.SourceType.TypeVectorPolygon))
         self.addOutput(QgsProcessingOutputNumber("NB_BATIMENTS", "Nombre de bâtiments"))
         self.addOutput(QgsProcessingOutputNumber("NB_A_VERIFIER", "Dont à vérifier"))
 
@@ -273,7 +275,8 @@ class AlgoContourPoints(_Base):
             "AIRE_MAX", "Surface maximale (m²)", QgsProcessingParameterNumber.Type.Double, 600.0, minValue=1.0))
         self.addParameter(QgsProcessingParameterEnum("FORME", "Forme", [t for _, t in FORMES[1:]], defaultValue=0))
         self.addParameter(QgsProcessingParameterBoolean("GPU", "Utiliser la carte graphique si possible", _gpu()))
-        self.addParameter(QgsProcessingParameterFeatureSink("OUTPUT", "Emprises", QgsProcessing.SourceType.TypeVectorPolygon))
+        self.addParameter(QgsProcessingParameterFeatureSink("OUTPUT", "Emprises",
+                                                            QgsProcessing.SourceType.TypeVectorPolygon))
         self.addOutput(QgsProcessingOutputNumber("NB_EMPRISES", "Emprises"))
         self.addOutput(QgsProcessingOutputNumber("NB_ECHECS", "Points sans emprise"))
 
@@ -329,9 +332,9 @@ class AlgoContourPoints(_Base):
             sink.addFeature(f, QgsFeatureSink.Flag.FastInsert)
         if tache.echecs:
             feedback.pushWarning(f"{len(tache.echecs)} points sans emprise (identifiants : "
-                                 f"{', '.join(str(i) for i in tache.echecs[:50])}{'…' if len(tache.echecs) > 50 else ''})")
+                                 f"{', '.join(str(i) for i in tache.echecs[:50])}"
+                                 f"{'…' if len(tache.echecs) > 50 else ''})")
         return {"OUTPUT": dest, "NB_EMPRISES": len(tache.resultats), "NB_ECHECS": len(tache.echecs)}
-
 
 
 # ---------------------------------------------------------------------------------------------------

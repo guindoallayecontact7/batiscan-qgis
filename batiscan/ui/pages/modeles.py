@@ -63,8 +63,14 @@ class PageModeles:
             return
         self.liste_modeles.clear()
         for m in models.tous():
-            etat = "en ligne" if m.get("distant") else "intégré" if m.get("integre") else ("installé" if models.chemins(m) else
-                                                        "à télécharger (privé)" if m.get("prive") else "à télécharger")
+            if m.get("distant"):
+                etat = "en ligne"
+            elif m.get("integre"):
+                etat = "intégré"
+            elif models.chemins(m):
+                etat = "installé"
+            else:
+                etat = "à télécharger (privé)" if m.get("prive") else "à télécharger"
             usage = "pointage par clic" if m["type"] == "sam" else "détection automatique"
             it = QListWidgetItem(f"{m['nom']} | {usage} | {etat}")
             if fiches.texte(m):

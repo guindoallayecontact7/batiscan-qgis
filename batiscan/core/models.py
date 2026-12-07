@@ -31,7 +31,8 @@ CATALOGUE = [
     {
         "id": "sahel1",
         "nom": "Sahel 1",
-        "description": "Modèle recommandé : villages, bourgs et villes, sépare les maisons accolées (30 cm/px, intégré au plugin)",
+        "description": "Modèle recommandé : villages, bourgs et villes, sépare les maisons accolées "
+                       "(30 cm/px, intégré au plugin)",
         "type": "segmenteur",
         "integre": "sahel1.onnx",
         "licence": "recherche et tests, non commercial",
@@ -39,7 +40,8 @@ CATALOGUE = [
     {
         "id": "orthophoto",
         "nom": "Orthophoto",
-        "description": "Quartiers denses de maisons en tôle, sur orthophoto de drone ou image satellite (30 cm/px, intégré au plugin)",
+        "description": "Quartiers denses de maisons en tôle, sur orthophoto de drone ou image satellite "
+                       "(30 cm/px, intégré au plugin)",
         "type": "segmenteur",
         "integre": "orthophoto.onnx",
         "licence": "recherche et tests, non commercial",
@@ -194,5 +196,7 @@ def retirer_modele_perso(path):
 
 def tous(type_=None):
     # un modèle intégré absent du paquet n'est pas proposé (il ne se télécharge pas)
-    return [m for m in CATALOGUE + abonnement.CATALOGUE + prive.catalogue() + modeles_perso() if (type_ is None or m["type"] == type_)
-            and not (m.get("integre") and not chemins(m))]
+    # les modèles en ligne (offre Pro) ne sont proposés que si un serveur BatiScan est configuré
+    en_ligne = abonnement.CATALOGUE if abonnement.url() else []
+    return [m for m in CATALOGUE + en_ligne + prive.catalogue() + modeles_perso()
+            if (type_ is None or m["type"] == type_) and not (m.get("integre") and not chemins(m))]

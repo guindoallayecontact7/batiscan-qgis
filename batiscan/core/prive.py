@@ -85,7 +85,8 @@ class TacheTelechargementPrive(QgsTask):
             m = self.modele
             req = QgsBlockingNetworkRequest()
             url = f"https://api.github.com/repos/{m['depot']}/releases/tags/{m['version']}"
-            if req.get(_requete(url, b"application/vnd.github+json", self.jeton)) != QgsBlockingNetworkRequest.ErrorCode.NoError:
+            ok = QgsBlockingNetworkRequest.ErrorCode.NoError
+            if req.get(_requete(url, b"application/vnd.github+json", self.jeton)) != ok:
                 self.erreur = "dépôt privé inaccessible : " + req.errorMessage()
                 return False
             fichiers = json.loads(bytes(req.reply().content())).get("assets", [])
@@ -95,7 +96,8 @@ class TacheTelechargementPrive(QgsTask):
                 return False
             dl = QgsBlockingNetworkRequest()
             dl.downloadProgress.connect(lambda recu, total: self.setProgress(100 * recu / total if total > 0 else 0))
-            if dl.get(_requete(asset["url"], b"application/octet-stream", self.jeton)) != QgsBlockingNetworkRequest.ErrorCode.NoError:
+            ok = QgsBlockingNetworkRequest.ErrorCode.NoError
+            if dl.get(_requete(asset["url"], b"application/octet-stream", self.jeton)) != ok:
                 self.erreur = "téléchargement échoué : " + dl.errorMessage()
                 return False
             donnees = bytes(dl.reply().content())

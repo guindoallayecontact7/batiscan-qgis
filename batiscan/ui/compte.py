@@ -5,7 +5,7 @@ courriel, la colle, et voit en permanence son crédit de vignettes du mois. Le b
 ouvre la page de paiement dans le navigateur.
 """
 
-from qgis.PyQt.QtCore import Qt, QUrl, pyqtSignal
+from qgis.PyQt.QtCore import QUrl, pyqtSignal
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import (
     QApplication,
@@ -190,6 +190,8 @@ class BandeauCompte(QWidget):
 
     def rafraichir(self):
         self.etat = None
+        # sans serveur BatiScan configuré (version publique), l'offre Pro n'est pas affichée
+        self.setVisible(bool(abonnement.url()))
         if abonnement.cle_enregistree() and abonnement.url():
             try:
                 self.etat = abonnement.compte()

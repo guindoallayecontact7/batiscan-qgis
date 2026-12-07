@@ -166,7 +166,7 @@ def rapport_geometrique(r, nom):
     ]
     if r["fiabilite"]:
         lignes += ["", "Fiabilité"] + [f"  {k or '(vide)'} : {v} ({100 * v / n:.1f} %)"
-                                      for k, v in sorted(r["fiabilite"].items(), key=lambda x: -x[1])]
+                                       for k, v in sorted(r["fiabilite"].items(), key=lambda x: -x[1])]
     if r["motifs"]:
         lignes += ["", "Motifs de contrôle (un objet peut en avoir plusieurs)"] + [
             f"  {k} : {v} ({100 * v / n:.1f} %)" for k, v in sorted(r["motifs"].items(), key=lambda x: -x[1])]

@@ -15,7 +15,8 @@ from qgis.core import QgsApplication, QgsGeometry
 
 
 def dossier():
-    d = os.environ.get("BATISCAN_REPRISES") or os.path.join(QgsApplication.qgisSettingsDirPath(), "batiscan", "reprises")
+    d = (os.environ.get("BATISCAN_REPRISES")
+         or os.path.join(QgsApplication.qgisSettingsDirPath(), "batiscan", "reprises"))
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -70,7 +71,8 @@ class Reprise:
         neuf = not os.path.isfile(self.chemin)
         with open(self.chemin, "a", encoding="utf-8") as f:
             if neuf:
-                f.write(json.dumps({"titre": self.titre, "debut": time.strftime("%Y-%m-%d %H:%M")}, ensure_ascii=False) + "\n")
+                entete = {"titre": self.titre, "debut": time.strftime("%Y-%m-%d %H:%M")}
+                f.write(json.dumps(entete, ensure_ascii=False) + "\n")
             brut = [[bytes(g.asWkb()).hex(), round(float(s), 4)] for g, s in objets]
             f.write(json.dumps({"bloc": list(bloc), "objets": brut}) + "\n")
             f.flush()

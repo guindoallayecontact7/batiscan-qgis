@@ -24,7 +24,8 @@ class Criteres:
         self.aire_min = aire_min_m2 / px2
         self.aire_max = aire_max_m2 / px2
         self.solidite_min = solidite_min
-        self.rayons = [r / res_m for r in (1.2, 2.0, rayon_recherche_m) if r <= rayon_recherche_m] or [rayon_recherche_m / res_m]
+        self.rayons = ([r / res_m for r in (1.2, 2.0, rayon_recherche_m) if r <= rayon_recherche_m]
+                       or [rayon_recherche_m / res_m])
         self.dist_max = dist_max_m / res_m
 
 

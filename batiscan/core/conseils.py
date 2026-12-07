@@ -59,7 +59,8 @@ def avant(couche, modele, resolution_modele_m=None, km2=None, vignettes=None, se
         out.append(("info", "Orthophoto de drone : en quartier dense de maisons en tôle, le modèle « Orthophoto » "
                             "sépare mieux les toits serrés ; Sahel 1 reste meilleur en village."))
     if modele and modele.get("distant"):
-        out.append(("info", "Modèle en ligne : la zone est décomptée en vignettes ; le crédit est vérifié au lancement."))
+        out.append(("info", "Modèle en ligne : la zone est décomptée en vignettes ; "
+                            "le crédit est vérifié au lancement."))
     if vignettes:
         duree = f", {_duree(secondes)}" if secondes else " ; durée connue après un premier calcul sur ce poste"
         taille = f"Zone de {km2:.2f} km²" if km2 is not None else "Zone"

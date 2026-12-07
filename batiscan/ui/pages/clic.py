@@ -50,8 +50,8 @@ class PageClic:
             return None
         cle = (raster.id(), modele["id"], self._gpu())
         if self._sam_interactif is None or self._sam_interactif[0] != cle:
-            self._sam_interactif = (cle, SourceImage(raster),
-                                    SamOnnx(ch["encodeur"], ch["decodeur"], ch.get("canevas", (682, 1024)), self._gpu()))
+            sam = SamOnnx(ch["encodeur"], ch["decodeur"], ch.get("canevas", (682, 1024)), self._gpu())
+            self._sam_interactif = (cle, SourceImage(raster), sam)
         if (self._couche_saisie is None or sip.isdeleted(self._couche_saisie)
                 or QgsProject.instance().mapLayer(self._couche_saisie.id()) is None):
             crs = QgsProject.instance().crs()

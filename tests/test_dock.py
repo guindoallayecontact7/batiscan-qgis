@@ -69,6 +69,22 @@ class TestDock(unittest.TestCase):
         self.assertTrue(hasattr(d, "auto_raster"))
         self.assertFalse(hasattr(d, "pt_raster"))
 
+    def test_pro_cache_sans_serveur(self):
+        from qgis.core import QgsSettings
+
+        from batiscan.core import abonnement, models
+        prive.actif = lambda: False
+        ancien = QgsSettings().value(abonnement.CLE_URL, "")
+        try:
+            QgsSettings().setValue(abonnement.CLE_URL, "")
+            d = self.dock.DockBatiScan(FauxIface())
+            self.assertFalse(d.bandeau.isVisibleTo(d))
+            self.assertFalse(any(m.get("distant") for m in models.tous()))
+            QgsSettings().setValue(abonnement.CLE_URL, "http://serveur.test")
+            self.assertTrue(any(m.get("distant") for m in models.tous()))
+        finally:
+            QgsSettings().setValue(abonnement.CLE_URL, ancien)
+
 
 if __name__ == "__main__":
     unittest.main()

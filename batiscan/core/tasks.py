@@ -394,6 +394,7 @@ class TacheAuto(_TacheBase):
             w, h = bw + 2 * marge, bh + 2 * marge
             x0 = self.emprise.xMinimum() + (bx - marge) * step
             y0 = self.emprise.yMaximum() - (by - marge) * step
+
             def prog(v, nb=nb):
                 self.setProgress((nb + v / 100.0) * 100.0 / len(blocs))
 

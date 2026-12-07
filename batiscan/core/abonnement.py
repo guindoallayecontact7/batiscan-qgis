@@ -191,8 +191,8 @@ _POSTE = None
 
 def _identifiant_machine():
     """Identifiant stable de l'ordinateur (pas de donnée personnelle : il n'est envoyé que haché)."""
+    import os
     import platform
-    import subprocess
     import uuid
     systeme = platform.system()
     try:
@@ -202,19 +202,20 @@ def _identifiant_machine():
                                 winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
                 return winreg.QueryValueEx(k, "MachineGuid")[0]
         if systeme == "Darwin":
-            sortie = subprocess.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True,
-                                    text=True, timeout=5).stdout
+            import subprocess  # nosec B404 : seul appel, commande système fixe sans donnée de l'utilisateur
+            sortie = subprocess.run(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],  # nosec B603
+                                    capture_output=True, text=True, timeout=5, check=False).stdout
             for ligne in sortie.splitlines():
                 if "IOPlatformUUID" in ligne:
                     return ligne.split('"')[-2]
         for chemin in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
-            try:
+            if os.path.isfile(chemin):
                 with open(chemin, encoding="ascii") as fichier:
-                    return fichier.read().strip()
-            except OSError:
-                pass
-    except Exception:
-        pass
+                    valeur = fichier.read().strip()
+                if valeur:
+                    return valeur
+    except (OSError, ValueError, IndexError):
+        return str(uuid.getnode())  # identifiant de secours : l'adresse matérielle
     return str(uuid.getnode())
 
 

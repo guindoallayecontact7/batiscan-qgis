@@ -91,7 +91,7 @@ class PageMulti:
         self.multi_min.setValue(20)
         self.multi_min.setSuffix(" bâtiments")
         self.multi_min.setToolTip("En dessous, le groupe n'est pas considéré comme un village (case isolée, hameau) "
-                                 "et la recherche continue plus loin.")
+                                  "et la recherche continue plus loin.")
         self.multi_amin = _spin(6, 0, 200, 1, 0, "m²")
         self.multi_reg = QComboBox()
         self.multi_reg.addItem("Bâtiment (formes droites, sans superposition)", "batiment")
